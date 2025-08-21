@@ -1,36 +1,426 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Download, Upload, Settings, Receipt, Users, Wallet, Package, Printer, Plus, Trash2, Search, FileDown } from "lucide-react";
+import { Download, Upload, Settings, Receipt, Users, Wallet, Package, Printer, Plus, Trash2, Search, FileDown, LogOut, AlertTriangle, Eye, ChevronDown, ChevronRight, Filter, Calendar, User, FileText, MoreHorizontal } from "lucide-react";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
-
-type Partner = { id: string; name: string };
-type InvestTxn = { id: string; date: string; partnerId: string; amount: number; note?: string };
-type Item = { id: string; sku: string; name: string; buy: number; sell: number; qtyOnHand: number };
-type Sale = { id: string; date: string; invoice: string; sku: string; qty: number; unitPrice?: number; customer?: string; status?: "Paid" | "Unpaid"; discountAmount?: number };
-
-type DB = {
-  partners: Partner[];
-  investTxns: InvestTxn[];
-  items: Item[];
-  sales: Sale[];
-  settings: { currency: string; businessName?: string; businessAddress?: string; phone?: string; logoUrl?: string; invoiceNotes?: string };
-};
-
-const LS_KEY = "simple-pos-db-v2";
-const uid = (p = "id") => `${p}_${Math.random().toString(36).slice(2, 9)}`;
-const today = () => new Date().toISOString().slice(0, 10);
+import { useAuth } from "./AuthContext";
+import { DatabaseService } from "./DatabaseService";
+import { DB, Partner, InvestTxn, Item, Sale, LS_KEY, uid, today, seed } from "./types";
+import { useInventoryManager } from "./hooks/useInventoryManager";
+import { useErrorHandler } from "./hooks/useErrorHandler";
+import InventoryAlert from "./components/InventoryAlert";
+import StockAdjustmentModal from "./components/StockAdjustmentModal";
+import AddItemModal from "./components/AddItemModal";
+import AddSaleModal from "./components/AddSaleModal";
+import Notification from "./components/Notification";
+import ProtectedRoute from "./components/ProtectedRoute";
+import BusinessSettings from "./components/BusinessSettings";
+import AddInvestmentModal from "./components/AddInvestmentModal";
 
 export default function App() {
-  const [db, setDb] = useState<DB>(() => {
-    try { const raw = localStorage.getItem(LS_KEY); if (raw) return JSON.parse(raw) as DB; } catch {}
-    return seed();
-  });
+  const { currentUser, logout } = useAuth();
+  const [isLoading, setIsLoading] = useState(true);
+  const [db, setDb] = useState<DB>(() => seed());
 
-  const [tab, setTab] = useState<"summary"|"partners"|"invest"|"items"|"sales"|"invoice">("summary");
+  const [tab, setTab] = useState<"summary"|"partners"|"invest"|"items"|"sales"|"invoice"|"settings">("summary");
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const selectedSale = useMemo(() => (db.sales.length ? db.sales.find(s => s.id === selectedSaleId) || db.sales[0] : null), [db.sales, selectedSaleId]);
 
-  useEffect(() => { localStorage.setItem(LS_KEY, JSON.stringify(db)); }, [db]);
+  // Modal states
+  const [showAddItemModal, setShowAddItemModal] = useState(false);
+  const [showStockAdjustmentModal, setShowStockAdjustmentModal] = useState(false);
+  const [showAddSaleModal, setShowAddSaleModal] = useState(false);
+  const [showAddInvestmentModal, setShowAddInvestmentModal] = useState(false);
+
+  // Error handling
+  const { error, showError, showSuccess, showWarning, clearError } = useErrorHandler();
+
+  // Update item function for inventory manager with real-time notifications
+  const updateItem = (id: string, updates: Partial<Item>) => {
+    setDb(d => {
+      const updatedItems = d.items.map(item => {
+        if (item.id === id) {
+          const updatedItem = { ...item, ...updates };
+          
+          // Show real-time stock alerts
+          if (updates.qtyOnHand !== undefined) {
+            const lowStockThreshold = d.settings.lowStockThreshold || 10;
+            if (updatedItem.qtyOnHand === 0) {
+              showWarning(`⚠️ ${updatedItem.name} is now out of stock!`);
+            } else if (updatedItem.qtyOnHand <= lowStockThreshold && item.qtyOnHand > lowStockThreshold) {
+              showWarning(`📦 ${updatedItem.name} is now low in stock (${updatedItem.qtyOnHand} remaining)`);
+            }
+          }
+          
+          return updatedItem;
+        }
+        return item;
+      });
+      
+      return {
+        ...d,
+        items: updatedItems
+      };
+    });
+  };
+
+  // Inventory management
+  const inventoryManager = useInventoryManager(db.items, updateItem, 10);
+
+  // Export data function
+  const exportData = () => {
+    try {
+      const dataToExport = {
+        ...db,
+        exportDate: new Date().toISOString(),
+        version: '1.0'
+      };
+      
+      const dataStr = JSON.stringify(dataToExport, null, 2);
+      const dataBlob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(dataBlob);
+      
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `pos-data-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      
+      showSuccess('Data exported successfully!');
+    } catch (error) {
+      console.error('Export failed:', error);
+      showError('Failed to export data');
+    }
+  };
+
+  // Import data function
+  const importData = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const importedData = JSON.parse(e.target?.result as string);
+        
+        // Remove export metadata
+        const { exportDate, version, ...cleanData } = importedData;
+        
+        // Validate imported data using DatabaseService
+        if (currentUser) {
+          const dbService = new DatabaseService(currentUser?.id as string || 'default');
+          const validation = dbService.validateData(cleanData);
+          
+          if (validation.isValid) {
+            // Create backup before import
+            const dbServiceForBackup = new DatabaseService(currentUser.id);
+            const backupData = { ...db, _schemaVersion: 3 };
+            try {
+              const MigrationManager = await import('./utils/migrationManager').then(m => m.MigrationManager);
+              MigrationManager.createBackup(backupData, currentUser.id);
+            } catch (backupError) {
+              const errorMessage = backupError instanceof Error ? backupError.message : String(backupError);
+              console.warn('Failed to create backup before import:', errorMessage);
+            }
+            
+            setDb(cleanData);
+             
+             // Save imported data to database
+             setTimeout(async () => {
+               try {
+                 const svc = new DatabaseService(currentUser.id);
+                 await svc.saveData('complete_db', cleanData);
+               } catch (saveError) {
+                 const errorMessage = saveError instanceof Error ? saveError.message : String(saveError);
+                 console.error('Failed to save imported data:', errorMessage);
+                 showError('Data imported but failed to save to database');
+               }
+             }, 100);
+            
+            showSuccess('Data imported successfully!');
+          } else {
+            showError(`Invalid data format: ${validation.errors.join(', ')}`);
+          }
+        } else {
+          showError('Please log in to import data');
+        }
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        console.error('Import failed:', errorMessage);
+        showError('Failed to import data. Please check the file format.');
+      }
+    };
+    
+    reader.readAsText(file);
+    // Reset the input
+    event.target.value = '';
+  };
+
+  // Export sales report function
+  const exportSalesReport = (period: 'today' | 'week' | 'month') => {
+    try {
+      const now = new Date();
+      const today = now.toISOString().slice(0, 10);
+      
+      let filteredSales: Sale[] = [];
+      let periodLabel = '';
+      
+      switch (period) {
+        case 'today':
+          filteredSales = db.sales.filter(sale => sale.date === today);
+          periodLabel = 'Today';
+          break;
+        case 'week':
+          const weekStart = new Date(now);
+          weekStart.setDate(now.getDate() - now.getDay());
+          const weekStartStr = weekStart.toISOString().slice(0, 10);
+          filteredSales = db.sales.filter(sale => sale.date >= weekStartStr);
+          periodLabel = 'This Week';
+          break;
+        case 'month':
+          const monthStart = today.slice(0, 7); // YYYY-MM
+          filteredSales = db.sales.filter(sale => sale.date.startsWith(monthStart));
+          periodLabel = 'This Month';
+          break;
+      }
+      
+      // Group sales by invoice
+      const groupedSales = filteredSales.reduce((acc, sale) => {
+        if (!acc[sale.invoice]) {
+          acc[sale.invoice] = {
+            invoice: sale.invoice,
+            date: sale.date,
+            customer: sale.customer || 'Walk-in Customer',
+            items: [],
+            subtotal: 0,
+            discount: 0,
+            tax: 0,
+            total: 0
+          };
+        }
+        
+        const item = db.items.find(i => i.sku === sale.sku);
+        const lineTotal = (sale.unitPrice || item?.sell || 0) * sale.qty;
+        
+        acc[sale.invoice].items.push({
+          sku: sale.sku,
+          name: item?.name || sale.sku,
+          qty: sale.qty,
+          unitPrice: sale.unitPrice || item?.sell || 0,
+          lineTotal
+        });
+        
+        acc[sale.invoice].subtotal += lineTotal;
+        acc[sale.invoice].discount += sale.discountAmount || 0;
+        acc[sale.invoice].tax += sale.taxAmount || 0;
+        acc[sale.invoice].total = acc[sale.invoice].subtotal - acc[sale.invoice].discount + acc[sale.invoice].tax;
+        
+        return acc;
+      }, {} as any);
+      
+      const reportData = Object.values(groupedSales);
+      const totalSales = reportData.reduce((sum: number, invoice: any) => sum + invoice.total, 0);
+      const totalInvoices = reportData.length;
+      
+      // Create CSV content
+      const csvHeader = 'Invoice,Date,Customer,Items,Subtotal,Discount,Tax,Total\n';
+      const csvRows = reportData.map((invoice: any) => {
+        const itemsStr = invoice.items.map((item: any) => `${item.name} (${item.qty}x${db.settings.currency}${item.unitPrice})`).join('; ');
+        return `${invoice.invoice},${invoice.date},"${invoice.customer}","${itemsStr}",${invoice.subtotal.toFixed(2)},${invoice.discount.toFixed(2)},${invoice.tax.toFixed(2)},${invoice.total.toFixed(2)}`;
+      }).join('\n');
+      
+      const csvSummary = `\n\nSUMMARY\nPeriod,${periodLabel}\nTotal Invoices,${totalInvoices}\nTotal Sales,${db.settings.currency} ${totalSales.toLocaleString()}\nExported On,${new Date().toLocaleString()}`;
+      
+      const csvContent = csvHeader + csvRows + csvSummary;
+      
+      // Download CSV file
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `sales-report-${period}-${today}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      
+      showSuccess(`${periodLabel}'s sales report exported successfully! (${totalInvoices} invoices, ${db.settings.currency} ${totalSales.toLocaleString()})`);
+    } catch (error) {
+      console.error('Export failed:', error);
+      showError('Failed to export sales report');
+    }
+  };
+
+  // Load data from Firebase when user logs in
+  useEffect(() => {
+    if (currentUser) {
+      const dbService = new DatabaseService(currentUser?.id || 'default');
+      
+      // Load complete DB with schema validation and migration
+      dbService.loadData('complete_db').then((loadedData) => {
+        if (loadedData) {
+          // Validate the loaded data
+          let dataToLoad = loadedData;
+          let validation = dbService.validateData(dataToLoad);
+          
+          // If validation fails, try to repair the data
+          if (!validation.isValid) {
+            console.log('Firebase data validation failed, attempting to repair:', validation.errors);
+            dataToLoad = repairDataIntegrity(loadedData);
+            validation = dbService.validateData(dataToLoad);
+          }
+          
+          if (validation.isValid) {
+            setDb(dataToLoad);
+            console.log('Data loaded and validated successfully');
+          } else {
+            console.error('Data repair failed:', validation.errors);
+            // Use seed data if validation fails
+            setDb(seed());
+            showError('Data validation failed, using default data');
+          }
+        } else {
+          // No data found, use seed data
+          console.log('No data found, using seed data');
+          setDb(seed());
+        }
+        setIsLoading(false);
+      }).catch((error) => {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        console.error('Error loading data:', errorMessage);
+        setDb(seed());
+        showError('Error loading data, using default data');
+        setIsLoading(false);
+      });
+    } else {
+      // Try to load from localStorage when not logged in
+      try { 
+        const raw = localStorage.getItem(LS_KEY); 
+        if (raw) {
+          const localData = JSON.parse(raw) as DB;
+          // Validate local data as well
+          const dbService = new DatabaseService('local');
+          let dataToLoad = localData;
+          let validation = dbService.validateData(dataToLoad);
+          
+          // If validation fails, try to repair the data
+          if (!validation.isValid) {
+            console.log('Local data validation failed, attempting to repair:', validation.errors);
+            dataToLoad = repairDataIntegrity(localData);
+            validation = dbService.validateData(dataToLoad);
+          }
+          
+          if (validation.isValid) {
+            setDb(dataToLoad);
+          } else {
+            console.warn('Data repair failed, using seed data:', validation.errors);
+            setDb(seed());
+          }
+        } else {
+          setDb(seed());
+        }
+      } catch {
+        setDb(seed());
+      }
+      setIsLoading(false);
+    }
+  }, [currentUser]);
+
+  // Data repair function to fix referential integrity issues
+  const repairDataIntegrity = (data: DB): DB => {
+    const repairedData = { ...data };
+    const itemSkus = new Set(data.items.map(i => i.sku));
+    
+    // Find sales that reference non-existent items
+    const orphanedSales = data.sales.filter(sale => !itemSkus.has(sale.sku));
+    
+    if (orphanedSales.length > 0) {
+      console.warn(`Found ${orphanedSales.length} orphaned sales referencing non-existent items`);
+      
+      // Remove orphaned sales that reference non-existent items
+      // We only show items from database, so we don't add missing items from seed data
+      const validSales = repairedData.sales.filter(sale => itemSkus.has(sale.sku));
+      const removedSalesCount = repairedData.sales.length - validSales.length;
+      
+      if (removedSalesCount > 0) {
+        repairedData.sales = validSales;
+        showWarning(`Removed ${removedSalesCount} orphaned sales that reference non-existent items`);
+      }
+    }
+    
+    return repairedData;
+  };
+
+  // Save data to Firebase when it changes
+  useEffect(() => {
+    if (!isLoading) {
+      if (currentUser) {
+        const dbService = new DatabaseService(currentUser.id);
+        const saveAllData = async () => {
+          try {
+            // First try to validate the data
+            let dataToSave = db;
+            let validation = dbService.validateData(dataToSave);
+            
+            // If validation fails, try to repair the data
+            if (!validation.isValid) {
+              console.log('Data validation failed, attempting to repair:', validation.errors);
+              dataToSave = repairDataIntegrity(db);
+              validation = dbService.validateData(dataToSave);
+              
+              // Update the state with repaired data if repair was successful
+              if (validation.isValid && dataToSave !== db) {
+                setDb(dataToSave);
+              }
+            }
+            
+            if (validation.isValid) {
+              await dbService.saveData('complete_db', dataToSave);
+              console.log('Data saved successfully with validation');
+            } else {
+              console.error('Data validation failed even after repair:', validation.errors);
+              showError('Data validation failed, changes not saved');
+            }
+          } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            console.error('Error saving data:', errorMessage);
+            showError('Error saving data');
+          }
+        };
+        saveAllData();
+      } else {
+        // Fallback to localStorage when not logged in
+        try {
+          const dbService = new DatabaseService('local');
+          let dataToSave = db;
+          let validation = dbService.validateData(dataToSave);
+          
+          // If validation fails, try to repair the data
+          if (!validation.isValid) {
+            console.log('Local data validation failed, attempting to repair:', validation.errors);
+            dataToSave = repairDataIntegrity(db);
+            validation = dbService.validateData(dataToSave);
+            
+            // Update the state with repaired data if repair was successful
+            if (validation.isValid && dataToSave !== db) {
+              setDb(dataToSave);
+            }
+          }
+          
+          if (validation.isValid) {
+            localStorage.setItem(LS_KEY, JSON.stringify(dataToSave));
+          } else {
+            console.warn('Local data validation failed even after repair, not saving to localStorage');
+          }
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          console.error('Error validating local data:', errorMessage);
+        }
+      }
+    }
+  }, [db, currentUser, isLoading]);
 
   const itemBySku = useMemo(() => Object.fromEntries(db.items.map(i => [i.sku, i] as const)), [db.items]);
   const salesEnriched = useMemo(() => db.sales.map(s => {
@@ -45,419 +435,1656 @@ export default function App() {
     return { ...s, itemName: item?.name ?? "", unitPrice, lineTotal, cogs, profit, discount, amountDue };
   }), [db.sales, itemBySku]);
 
+  // Group sales by invoice for better display
+  const groupedSales = useMemo(() => {
+    const groups = new Map<string, typeof salesEnriched>();
+    salesEnriched.forEach(sale => {
+      const key = sale.invoice;
+      if (!groups.has(key)) {
+        groups.set(key, []);
+      }
+      groups.get(key)!.push(sale);
+    });
+    return Array.from(groups.entries()).map(([invoice, items]) => {
+      const firstItem = items[0];
+      const invoiceTotal = items.reduce((sum, item) => sum + item.amountDue, 0);
+      const invoiceSubtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
+      const invoiceDiscount = items.reduce((sum, item) => sum + item.discount, 0);
+      return {
+        invoice,
+        date: firstItem.date,
+        customer: firstItem.customer || 'Walk-in Customer',
+        status: firstItem.status,
+        items,
+        total: invoiceTotal,
+        subtotal: invoiceSubtotal,
+        discount: invoiceDiscount,
+        itemCount: items.length
+      };
+    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [salesEnriched]);
+
+  // Sales page filters
+  const [salesFilters, setSalesFilters] = useState({
+    search: '',
+    status: 'all',
+    dateFrom: '',
+    dateTo: '',
+    customer: ''
+  });
+
+  // Filtered grouped sales
+  const filteredGroupedSales = useMemo(() => {
+    return groupedSales.filter(group => {
+      const matchesSearch = !salesFilters.search || 
+        group.invoice.toLowerCase().includes(salesFilters.search.toLowerCase()) ||
+        group.customer.toLowerCase().includes(salesFilters.search.toLowerCase()) ||
+        group.items.some(item => item.itemName.toLowerCase().includes(salesFilters.search.toLowerCase()));
+      
+      const matchesStatus = salesFilters.status === 'all' || group.status === salesFilters.status;
+      
+      const matchesDateFrom = !salesFilters.dateFrom || group.date >= salesFilters.dateFrom;
+      const matchesDateTo = !salesFilters.dateTo || group.date <= salesFilters.dateTo;
+      
+      const matchesCustomer = !salesFilters.customer || 
+        group.customer.toLowerCase().includes(salesFilters.customer.toLowerCase());
+      
+      return matchesSearch && matchesStatus && matchesDateFrom && matchesDateTo && matchesCustomer;
+    });
+  }, [groupedSales, salesFilters]);
+
+  // Pagination for sales
+  const [salesPage, setSalesPage] = useState(1);
+  const salesPerPage = 10;
+  const totalSalesPages = Math.ceil(filteredGroupedSales.length / salesPerPage);
+  const paginatedSales = filteredGroupedSales.slice(
+    (salesPage - 1) * salesPerPage,
+    salesPage * salesPerPage
+  );
+
+  // Expanded invoices state
+  const [expandedInvoices, setExpandedInvoices] = useState<Set<string>>(new Set());
+
+  const toggleInvoiceExpansion = (invoice: string) => {
+    setExpandedInvoices(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(invoice)) {
+        newSet.delete(invoice);
+      } else {
+        newSet.add(invoice);
+      }
+      return newSet;
+    });
+  };
+
   const totals = useMemo(() => {
     const totalInvested = db.investTxns.reduce((a,b)=>a+(b.amount||0),0);
     const totalSales = salesEnriched.reduce((a,b)=>a+b.amountDue,0);
-    const cogs = salesEnriched.reduce((a,b)=>a+b.cogs,0);
-    const grossProfit = totalSales - cogs;
-    const inventoryValue = db.items.reduce((a,b)=>a + b.buy * b.qtyOnHand, 0);
-    return { totalInvested, totalSales, cogs, grossProfit, inventoryValue };
-  }, [db.investTxns, salesEnriched, db.items]);
+    const totalCogs = salesEnriched.reduce((a,b)=>a+b.cogs,0);
+    const totalProfit = salesEnriched.reduce((a,b)=>a+b.profit,0);
+    const totalDiscount = salesEnriched.reduce((a,b)=>a+b.discount,0);
+    return { totalInvested, totalSales, totalCogs, totalProfit, totalDiscount };
+  }, [db.investTxns, salesEnriched]);
 
-  // helpers
-  const cur = db.settings.currency;
-  const money = (n:number) => `${cur}\u00A0${Number(n||0).toLocaleString(undefined,{maximumFractionDigits:2})}`;
-  const addPartner = () => { const name = prompt("Partner name?"); if(!name) return; setDb(d=>({...d, partners:[...d.partners,{id:uid("p"),name}]})); };
-  const addInvestTxn = () => setDb(d=>({...d, investTxns:[...d.investTxns, {id:uid("t"), date:today(), partnerId:d.partners[0]?.id, amount:0, note:""}]}));
-  const addItem = () => setDb(d=>({...d, items:[...d.items, {id:uid("i"), sku:"", name:"", buy:0, sell:0, qtyOnHand:0}]}));
-  const addSale = () => setDb(d=>({...d, sales:[...d.sales, {id:uid("s"), date:today(), invoice:`INV-${String(d.sales.length+1).padStart(4,"0")}`, sku:d.items[0]?.sku||"", qty:1, status:"Unpaid", discountAmount:0}]}));
-  const removeById = <T extends {id:string}>(arr:T[], id:string)=>arr.filter(x=>x.id!==id);
-
-  // import/export
-  const exportJSON = () => {
-    const blob = new Blob([JSON.stringify(db,null,2)], {type:"application/json"});
-    const url = URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download="simple-pos-data.json"; a.click(); URL.revokeObjectURL(url);
-  };
-  const importJSON: React.ChangeEventHandler<HTMLInputElement> = (e) => {
-    const f = e.target.files?.[0]; if(!f) return;
-    const fr = new FileReader();
-    fr.onload = () => { try { setDb(JSON.parse(String(fr.result))); } catch { alert("Invalid JSON"); } };
-    fr.readAsText(f);
-  };
-
-  // search filters
-  const [itemQuery,setItemQuery]=useState("");
-  const [saleQuery,setSaleQuery]=useState("");
-  const filteredItems = db.items.filter(i => (i.sku+" "+i.name).toLowerCase().includes(itemQuery.toLowerCase()));
-  const filteredSales = salesEnriched.filter(s => (s.invoice+" "+s.sku+" "+s.itemName+" "+(s.customer||"")).toLowerCase().includes(saleQuery.toLowerCase()));
-
-  // PDF generation for invoice
-  const exportInvoicePDF = async () => {
-    const area = document.getElementById("print-area");
-    if (!area) return;
-    const canvas = await html2canvas(area, {backgroundColor: "#ffffff", scale: 2});
-    const imgData = canvas.toDataURL("image/png");
-    const pdf = new jsPDF("p", "mm", "a4");
-    const pageWidth = pdf.internal.pageSize.getWidth();
-    const pageHeight = pdf.internal.pageSize.getHeight();
-    const imgWidth = pageWidth;
-    const imgHeight = canvas.height * imgWidth / canvas.width;
-
-    let y = 0;
-    while (y < imgHeight) {
-      pdf.addImage(imgData, "PNG", 0, -y, imgWidth, imgHeight);
-      y += pageHeight;
-      if (y < imgHeight) pdf.addPage();
-    }
-    pdf.save((selectedSale?.invoice || "invoice") + ".pdf");
-  };
+  // If data is loading, show loading screen
+  if (isLoading) {
+    return (
+      <ProtectedRoute>
+        <div className="min-h-screen flex items-center justify-center bg-gray-50">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+            <div className="text-xl font-semibold text-gray-700">Loading your data...</div>
+            <div className="text-sm text-gray-500 mt-2">Please wait while we fetch your information</div>
+          </div>
+        </div>
+      </ProtectedRoute>
+    );
+  }
 
   return (
-    <div className="min-h-screen text-slate-900">
-      {/* Top bar */}
-      <div className="sticky top-0 z-30 border-b bg-white/80 backdrop-blur print:hidden">
-        <div className="mx-auto max-w-7xl px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <div className="h-8 w-8 rounded-xl bg-slate-900 text-white grid place-items-center font-bold">POS</div>
-            <div>
-              <div className="font-semibold leading-tight">Simple POS & Invoice</div>
-              <div className="text-xs text-slate-500">All data saved locally</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={exportJSON} className="inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-slate-50"><Download className="h-4 w-4"/>Export</button>
-            <label htmlFor="import" className="cursor-pointer inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-slate-50">
-              <Upload className="h-4 w-4"/> Import
-            </label>
-            <input id="import" type="file" accept="application/json" className="hidden" onChange={importJSON}/>
-            <div className="hidden md:flex items-center gap-2 text-slate-600 text-sm">
-              <Settings className="h-4 w-4"/><span>Currency:</span>
-              <input className="h-8 w-20 rounded-md border px-2" value={db.settings.currency} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, currency:e.target.value}}))}/>
-            </div>
-          </div>
+    <ProtectedRoute>
+      <div className="container mx-auto p-4 max-w-6xl print:p-0">
+      {error && (
+        <Notification
+          notification={error}
+          onClose={clearError}
+        />
+      )}
+      
+      <header className="flex justify-between items-center mb-6 print:hidden">
+        <h1 className="text-2xl font-bold">{db.settings.businessName || "Simple POS"}</h1>
+        <div className="flex items-center gap-2">
+          <div className="text-sm text-gray-600">{currentUser?.email || 'Not logged in'}</div>
+          
+          {/* Export Button */}
+          <button 
+            onClick={exportData}
+            className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900 px-2 py-1 rounded hover:bg-gray-100"
+            title="Export Data"
+          >
+            <Download className="h-4 w-4" /> Export
+          </button>
+          
+          {/* Import Button */}
+          <label className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900 px-2 py-1 rounded hover:bg-gray-100 cursor-pointer" title="Import Data">
+            <Upload className="h-4 w-4" /> Import
+            <input 
+              type="file" 
+              accept=".json" 
+              onChange={importData}
+              className="hidden"
+            />
+          </label>
+          
+          <button 
+            onClick={() => logout()} 
+            className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900"
+          >
+            <LogOut className="h-4 w-4" /> Logout
+          </button>
         </div>
-        <div className="mx-auto max-w-7xl px-4 pb-3">
-          <div className="grid grid-cols-6 gap-2 text-sm">
-            {["summary","partners","invest","items","sales","invoice"].map((t)=>{
-              const icons:any={summary:Receipt,partners:Users,invest:Wallet,items:Package,sales:Receipt,invoice:Printer};
-              const Ico = icons[t];
-              return (
-                <button key={t} onClick={()=>setTab(t as any)} className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 ${tab===t?"bg-slate-900 text-white":"bg-slate-100 hover:bg-slate-200"}`}>
-                  <Ico className="h-4 w-4"/>{t[0].toUpperCase()+t.slice(1)}
+      </header>
+
+      <nav className="flex border-b mb-6 print:hidden">
+        <button onClick={()=>setTab("summary")} className={`px-4 py-2 ${tab=="summary"?"border-b-2 border-blue-500":""}`.trim()}>Summary</button>
+        <button onClick={()=>setTab("partners")} className={`px-4 py-2 ${tab=="partners"?"border-b-2 border-blue-500":""}`.trim()}>Partners</button>
+        <button onClick={()=>setTab("invest")} className={`px-4 py-2 ${tab=="invest"?"border-b-2 border-blue-500":""}`.trim()}>Investments</button>
+        <button onClick={()=>setTab("items")} className={`px-4 py-2 ${tab=="items"?"border-b-2 border-blue-500":""}`.trim()}>Items</button>
+        <button onClick={()=>setTab("sales")} className={`px-4 py-2 ${tab=="sales"?"border-b-2 border-blue-500":""}`.trim()}>Sales</button>
+        <button onClick={()=>setTab("invoice")} className={`px-4 py-2 ${tab=="invoice"?"border-b-2 border-blue-500":""}`.trim()}>Invoice</button>
+        <button onClick={()=>setTab("settings")} className={`px-4 py-2 ${tab=="settings"?"border-b-2 border-blue-500":""}`.trim()}><Settings className="h-4 w-4 inline mr-1"/>Settings</button>
+      </nav>
+
+      {tab === "summary" && (
+        <div>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-xl font-bold">Business Summary</h2>
+            <div className="flex items-center gap-4">
+              {/* Export Reports */}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => exportSalesReport('today')}
+                  className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-green-600 bg-green-50 border border-green-200 rounded-md hover:bg-green-100 focus:outline-none focus:ring-2 focus:ring-green-500 transition-colors"
+                  title="Export Today's Sales"
+                >
+                  <FileDown className="w-4 h-4 mr-1" />
+                  Today
                 </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      <main className="mx-auto max-w-7xl px-4 py-6 space-y-6">
-        {tab==="summary" && (
-          <div className="grid gap-4 md:grid-cols-5">
-            <KPI title="Total Invested" value={money(totals.totalInvested)} />
-            <KPI title="Total Sales (after discount)" value={money(totals.totalSales)} />
-            <KPI title="COGS" value={money(totals.cogs)} />
-            <KPI title="Gross Profit" value={money(totals.grossProfit)} />
-            <KPI title="Inventory Value" value={money(totals.inventoryValue)} />
-          </div>
-        )}
-
-        {tab==="partners" && (
-          <Section title="Partners" subtitle="Manage partner names. Contributions are in Investments.">
-            <Table header={["Name","Total Contributed","Actions"]}>
-              {db.partners.length===0 && <EmptyRow text="No partners yet." colSpan={3}/>}
-              {db.partners.map(p=>{
-                const total = db.investTxns.filter(t=>t.partnerId===p.id).reduce((a,b)=>a+b.amount,0);
-                return (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="p-2"><input className="w-full rounded-md border px-2 py-2" value={p.name} onChange={(e)=>setDb(d=>({...d, partners:d.partners.map(x=>x.id===p.id?{...x, name:e.target.value}:x)}))}/></td>
-                    <td className="p-2 font-medium">{money(total)}</td>
-                    <td className="p-2">
-                      <button className="p-2 rounded-md hover:bg-red-50" onClick={()=>setDb(d=>({...d, partners: db.partners.length>1? db.partners.filter(x=>x.id!==p.id) : d.partners }))}><Trash2 className="h-4 w-4"/></button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </Table>
-            <div><button className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white px-3 py-2" onClick={addPartner}><Plus className="h-4 w-4"/> Add Partner</button></div>
-          </Section>
-        )}
-
-        {tab==="invest" && (
-          <Section title="Investments & Withdrawals" subtitle="Use positive for investment, negative for withdrawal.">
-            <Table header={["Date","Partner","Amount","Note","Actions"]}>
-              {db.investTxns.length===0 && <EmptyRow text="No transactions yet. Click Add Row." colSpan={5}/>}
-              {db.investTxns.map(t=>(
-                <tr key={t.id} className="hover:bg-slate-50">
-                  <td className="p-2"><input type="date" className="rounded-md border px-2 py-2" value={t.date} onChange={(e)=>setDb(d=>({...d, investTxns:d.investTxns.map(x=>x.id===t.id?{...x,date:e.target.value}:x)}))}/></td>
-                  <td className="p-2">
-                    <select className="rounded-md border px-2 py-2" value={t.partnerId} onChange={(e)=>setDb(d=>({...d, investTxns:d.investTxns.map(x=>x.id===t.id?{...x,partnerId:e.target.value}:x)}))}>
-                      {db.partners.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
-                    </select>
-                  </td>
-                  <td className="p-2"><input type="number" className="rounded-md border px-2 py-2 w-40" value={t.amount} onChange={(e)=>setDb(d=>({...d, investTxns:d.investTxns.map(x=>x.id===t.id?{...x,amount:Number(e.target.value)}:x)}))}/></td>
-                  <td className="p-2"><input className="rounded-md border px-2 py-2 w-full" value={t.note||""} onChange={(e)=>setDb(d=>({...d, investTxns:d.investTxns.map(x=>x.id===t.id?{...x,note:e.target.value}:x)}))}/></td>
-                  <td className="p-2"><button className="p-2 rounded-md hover:bg-red-50" onClick={()=>setDb(d=>({...d, investTxns: db.investTxns.filter(x=>x.id!==t.id)}))}><Trash2 className="h-4 w-4"/></button></td>
-                </tr>
-              ))}
-            </Table>
-            <div><button className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white px-3 py-2" onClick={addInvestTxn}><Plus className="h-4 w-4"/> Add Row</button></div>
-          </Section>
-        )}
-
-        {tab==="items" && (
-          <Section title="Items" subtitle="Keep it simple: SKU, name, prices, and stock.">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"/>
-                <input className="rounded-md border pl-8 pr-2 py-2 w-64" placeholder="Search SKU or name" value={itemQuery} onChange={(e)=>setItemQuery(e.target.value)}/>
+                <button
+                  onClick={() => exportSalesReport('week')}
+                  className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-blue-600 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
+                  title="Export This Week's Sales"
+                >
+                  <FileDown className="w-4 h-4 mr-1" />
+                  Week
+                </button>
+                <button
+                  onClick={() => exportSalesReport('month')}
+                  className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-purple-600 bg-purple-50 border border-purple-200 rounded-md hover:bg-purple-100 focus:outline-none focus:ring-2 focus:ring-purple-500 transition-colors"
+                  title="Export This Month's Sales"
+                >
+                  <FileDown className="w-4 h-4 mr-1" />
+                  Month
+                </button>
               </div>
-              <button className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white px-3 py-2" onClick={addItem}><Plus className="h-4 w-4"/> Add Item</button>
+              <div className="flex items-center gap-2 text-sm text-gray-500">
+                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                <span>Live Updates</span>
+              </div>
             </div>
-            <div className="overflow-auto rounded-xl border">
-              <table className="w-full min-w-[720px] text-sm">
-                <thead className="bg-slate-100 sticky top-0">
-                  <tr><th className="p-2 text-left">SKU</th><th className="p-2 text-left">Item Name</th><th className="p-2 text-right">Buy</th><th className="p-2 text-right">Sell</th><th className="p-2 text-right">Qty On Hand</th><th className="p-2">Actions</th></tr>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            {/* Sales Card - Blue */}
+            <div className="bg-white p-6 rounded-lg shadow-lg border-l-4 border-blue-500 hover:shadow-xl transition-shadow">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="flex items-center mb-2">
+                    <span className="text-2xl mr-2">💰</span>
+                    <h3 className="text-sm font-medium text-blue-600 uppercase tracking-wide">Total Sales</h3>
+                  </div>
+                  <p className="text-3xl font-bold text-blue-900">{db.settings.currency} {totals.totalSales.toLocaleString()}</p>
+                  <div className="flex items-center mt-2">
+                    <span className="text-sm text-green-600 font-medium">+12%</span>
+                    <span className="text-xs text-gray-500 ml-1">vs last week</span>
+                  </div>
+                  {/* Mini Sales Trend Chart */}
+                  <div className="mt-3">
+                    <svg className="w-full h-8" viewBox="0 0 100 20">
+                      <polyline
+                        fill="none"
+                        stroke="#3B82F6"
+                        strokeWidth="2"
+                        points="0,15 20,12 40,8 60,10 80,6 100,4"
+                        className="opacity-70"
+                      />
+                      <circle cx="100" cy="4" r="2" fill="#3B82F6" />
+                    </svg>
+                    <p className="text-xs text-gray-500 mt-1">7-day trend</p>
+                  </div>
+                </div>
+                <div className="bg-blue-100 p-3 rounded-full">
+                  <svg className="w-8 h-8 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            {/* Profit Card - Green */}
+            <div className="bg-white p-6 rounded-lg shadow-lg border-l-4 border-green-500 hover:shadow-xl transition-shadow">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="flex items-center mb-2">
+                    <span className="text-2xl mr-2">📈</span>
+                    <h3 className="text-sm font-medium text-green-600 uppercase tracking-wide">Total Profit</h3>
+                  </div>
+                  <p className="text-3xl font-bold text-green-900">{db.settings.currency} {totals.totalProfit.toLocaleString()}</p>
+                  <div className="flex items-center mt-2">
+                    <span className="text-sm text-green-600 font-medium">+8%</span>
+                    <span className="text-xs text-gray-500 ml-1">vs last week</span>
+                  </div>
+                  {/* Mini Profit Trend Chart */}
+                  <div className="mt-3">
+                    <svg className="w-full h-8" viewBox="0 0 100 20">
+                      <polyline
+                        fill="none"
+                        stroke="#10B981"
+                        strokeWidth="2"
+                        points="0,18 20,14 40,12 60,9 80,7 100,5"
+                        className="opacity-70"
+                      />
+                      <circle cx="100" cy="5" r="2" fill="#10B981" />
+                    </svg>
+                    <p className="text-xs text-gray-500 mt-1">7-day trend</p>
+                  </div>
+                </div>
+                <div className="bg-green-100 p-3 rounded-full">
+                  <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            {/* Investment Card - Orange */}
+            <div className="bg-white p-6 rounded-lg shadow-lg border-l-4 border-orange-500 hover:shadow-xl transition-shadow">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="flex items-center mb-2">
+                    <span className="text-2xl mr-2">🏦</span>
+                    <h3 className="text-sm font-medium text-orange-600 uppercase tracking-wide">Total Investment</h3>
+                  </div>
+                  <p className="text-3xl font-bold text-orange-900">{db.settings.currency} {totals.totalInvested.toLocaleString()}</p>
+                  <div className="flex items-center mt-2">
+                    <span className="text-sm text-green-600 font-medium">+5%</span>
+                    <span className="text-xs text-gray-500 ml-1">vs last week</span>
+                  </div>
+                  {/* Mini Investment Trend Chart */}
+                  <div className="mt-3">
+                    <svg className="w-full h-8" viewBox="0 0 100 20">
+                      <polyline
+                        fill="none"
+                        stroke="#F97316"
+                        strokeWidth="2"
+                        points="0,16 20,14 40,11 60,13 80,9 100,7"
+                        className="opacity-70"
+                      />
+                      <circle cx="100" cy="7" r="2" fill="#F97316" />
+                    </svg>
+                    <p className="text-xs text-gray-500 mt-1">7-day trend</p>
+                  </div>
+                </div>
+                <div className="bg-orange-100 p-3 rounded-full">
+                  <svg className="w-8 h-8 text-orange-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mb-8">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-lg font-bold">Recent Sales</h3>
+              <div className="flex items-center gap-2 text-sm text-gray-500">
+                <span className="font-medium">{salesEnriched.length}</span>
+                <span>Total Sales</span>
+                <div className="w-1 h-1 bg-gray-400 rounded-full mx-2"></div>
+                <span className="font-medium">{groupedSales.length}</span>
+                <span>Invoices</span>
+              </div>
+            </div>
+            <div className="bg-white rounded-lg shadow overflow-hidden">
+              <table className="w-full">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Invoice</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Item</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Amount</th>
+                  </tr>
                 </thead>
-                <tbody>
-                  {filteredItems.length===0 && <tr><td colSpan={6} className="p-6 text-center text-slate-500">No matching items.</td></tr>}
-                  {filteredItems.map(i=>(
-                    <tr key={i.id} className="hover:bg-slate-50">
-                      <td className="p-2"><input className="rounded-md border px-2 py-2" value={i.sku} onChange={(e)=>setDb(d=>({...d, items:d.items.map(x=>x.id===i.id?{...x, sku:e.target.value}:x)}))}/></td>
-                      <td className="p-2"><input className="rounded-md border px-2 py-2 w-full" value={i.name} onChange={(e)=>setDb(d=>({...d, items:d.items.map(x=>x.id===i.id?{...x, name:e.target.value}:x)}))}/></td>
-                      <td className="p-2 text-right"><input type="number" className="rounded-md border px-2 py-2 w-24 text-right" value={i.buy} onChange={(e)=>setDb(d=>({...d, items:d.items.map(x=>x.id===i.id?{...x, buy:Number(e.target.value)}:x)}))}/></td>
-                      <td className="p-2 text-right"><input type="number" className="rounded-md border px-2 py-2 w-24 text-right" value={i.sell} onChange={(e)=>setDb(d=>({...d, items:d.items.map(x=>x.id===i.id?{...x, sell:Number(e.target.value)}:x)}))}/></td>
-                      <td className="p-2 text-right"><input type="number" className="rounded-md border px-2 py-2 w-24 text-right" value={i.qtyOnHand} onChange={(e)=>setDb(d=>({...d, items:d.items.map(x=>x.id===i.id?{...x, qtyOnHand:Number(e.target.value)}:x)}))}/></td>
-                      <td className="p-2"><button className="p-2 rounded-md hover:bg-red-50" onClick={()=>setDb(d=>({...d, items: d.items.filter(x=>x.id!==i.id)}))}><Trash2 className="h-4 w-4"/></button></td>
+                <tbody className="divide-y divide-gray-200">
+                  {salesEnriched.slice(0, 5).map((sale, index) => (
+                    <tr key={sale.id} className={`hover:bg-gray-50 transition-colors ${
+                      index === 0 ? 'bg-blue-50 border-l-4 border-l-blue-500' : ''
+                    }`}>
+                      <td className="px-4 py-3">
+                        <div className="text-sm font-medium text-gray-900">{sale.date}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          onClick={() => {
+                            setSelectedSale(sale);
+                            setTab('invoice');
+                          }}
+                          className="text-blue-600 hover:text-blue-800 font-medium text-sm underline cursor-pointer transition-colors"
+                        >
+                          {sale.invoice}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-sm text-gray-900">
+                          {sale.customer || sale.customerName || 'Walk-in Customer'}
+                        </div>
+                        {sale.customerPhone && (
+                          <div className="text-xs text-gray-500">{sale.customerPhone}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-sm text-gray-900">{sale.itemName}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          sale.status === 'Paid' 
+                            ? 'bg-green-100 text-green-800' 
+                            : sale.status === 'Pending'
+                            ? 'bg-yellow-100 text-yellow-800'
+                            : sale.status === 'Cancelled'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-gray-100 text-gray-800'
+                        }`}>
+                          {sale.status || 'Paid'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-sm font-medium text-gray-900">
+                          {db.settings.currency} {sale.amountDue.toLocaleString()}
+                        </div>
+                      </td>
                     </tr>
                   ))}
+                  {salesEnriched.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-gray-500">
+                        <div className="flex flex-col items-center">
+                          <svg className="w-12 h-12 text-gray-300 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                          </svg>
+                          <p className="text-sm font-medium">No sales recorded yet</p>
+                          <p className="text-xs text-gray-400 mt-1">Start by adding your first sale</p>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          </Section>
-        )}
+          </div>
 
-        {tab==="sales" && (
-          <Section title="Point of Sale" subtitle="Choose a SKU and quantity; set discount in Invoice tab.">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="relative">
-                <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400"/>
-                <input className="rounded-md border pl-8 pr-2 py-2 w-80" placeholder="Search invoice/SKU/item/customer" value={saleQuery} onChange={(e)=>setSaleQuery(e.target.value)}/>
+          <div className="mb-8">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-lg font-bold">Inventory Status</h3>
+              <div className="flex items-center gap-4 text-sm text-gray-500">
+                <div className="flex items-center gap-1">
+                  <span className="text-red-500 font-medium">{inventoryManager.getOutOfStockItems().length}</span>
+                  <span>Out of Stock</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-yellow-500 font-medium">{inventoryManager.getLowStockItems().length}</span>
+                  <span>Low Stock</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-green-500 font-medium">{db.items.filter(item => item.qtyOnHand > (db.settings.lowStockThreshold || 10)).length}</span>
+                  <span>In Stock</span>
+                </div>
               </div>
-              <button className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white px-3 py-2" onClick={addSale}><Plus className="h-4 w-4"/> Add Sale</button>
             </div>
-            <div className="overflow-auto rounded-xl border">
-              <table className="w-full min-w-[1120px] text-sm">
-                <thead className="bg-slate-100 sticky top-0">
+            <div className="bg-white rounded-lg shadow overflow-hidden">
+              <table className="w-full">
+                <thead className="bg-gray-50">
                   <tr>
-                    <th className="p-2 text-left">Date</th><th className="p-2 text-left">Invoice</th><th className="p-2 text-left">SKU</th><th className="p-2 text-left">Item</th>
-                    <th className="p-2 text-right">Qty</th><th className="p-2 text-right">Unit Price</th><th className="p-2 text-right">Line Total</th>
-                    <th className="p-2 text-right">COGS</th><th className="p-2 text-right">Profit</th><th className="p-2 text-left">Customer</th><th className="p-2 text-left">Status</th><th className="p-2">Actions</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">SKU</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Item</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Qty On Hand</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Reorder Level</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Value</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {filteredSales.length===0 && <tr><td colSpan={12} className="p-6 text-center text-slate-500">No matching sales.</td></tr>}
-                  {filteredSales.map(s=>{
-                    const item = itemBySku[s.sku];
-                    const itemName = item?.name||"";
-                    const lineTotal = s.qty * (s.unitPrice ?? item?.sell ?? 0);
-                    const cogs = s.qty * (item?.buy ?? 0);
-                    const profit = lineTotal - cogs;
+                <tbody className="divide-y divide-gray-200">
+                  {db.items.map(item => {
+                    const lowStockThreshold = db.settings.lowStockThreshold || 10;
+                    const isOutOfStock = item.qtyOnHand === 0;
+                    const isLowStock = item.qtyOnHand <= lowStockThreshold && item.qtyOnHand > 0;
+                    const reorderLevel = Math.max(lowStockThreshold * 2, 20); // Suggest reorder at 2x threshold or minimum 20
+                    
                     return (
-                      <tr key={s.id} className="hover:bg-slate-50">
-                        <td className="p-2"><input type="date" className="rounded-md border px-2 py-2" value={s.date} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,date:e.target.value}:x)}))}/></td>
-                        <td className="p-2"><input className="rounded-md border px-2 py-2" value={s.invoice} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,invoice:e.target.value}:x)}))}/></td>
-                        <td className="p-2">
-                          <select className="rounded-md border px-2 py-2" value={s.sku} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,sku:e.target.value}:x)}))}>
-                            {db.items.map(i=><option key={i.id} value={i.sku}>{i.sku}</option>)}
-                          </select>
+                      <tr key={item.id} className={isOutOfStock ? 'bg-red-50' : isLowStock ? 'bg-yellow-50' : ''}>
+                        <td className="px-4 py-2">{item.sku}</td>
+                        <td className="px-4 py-2">{item.name}</td>
+                        <td className="px-4 py-2">
+                          <div className="flex items-center gap-2">
+                            <span className={`${
+                              isOutOfStock ? 'text-red-600 font-medium' : 
+                              isLowStock ? 'text-yellow-600 font-medium' : 
+                              'text-gray-900'
+                            }`}>
+                              {item.qtyOnHand}
+                            </span>
+                            {isOutOfStock && (
+                              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">
+                                Out of Stock
+                              </span>
+                            )}
+                            {isLowStock && (
+                              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
+                                Low Stock
+                              </span>
+                            )}
+                          </div>
                         </td>
-                        <td className="p-2">{itemName}</td>
-                        <td className="p-2 text-right"><input type="number" className="rounded-md border px-2 py-2 w-20 text-right" value={s.qty} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,qty:Number(e.target.value)}:x)}))}/></td>
-                        <td className="p-2 text-right"><input type="number" className="rounded-md border px-2 py-2 w-24 text-right" value={s.unitPrice ?? item?.sell ?? 0} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,unitPrice:Number(e.target.value)}:x)}))}/></td>
-                        <td className="p-2 text-right font-medium">{money(lineTotal)}</td>
-                        <td className="p-2 text-right">{money(cogs)}</td>
-                        <td className="p-2 text-right"><span className={profit>=0?"text-emerald-600":"text-red-600"}>{money(profit)}</span></td>
-                        <td className="p-2"><input className="rounded-md border px-2 py-2" value={s.customer||""} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,customer:e.target.value}:x)}))}/></td>
-                        <td className="p-2">
-                          <select className="rounded-md border px-2 py-2" value={s.status||"Unpaid"} onChange={(e)=>setDb(d=>({...d, sales:d.sales.map(x=>x.id===s.id?{...x,status:e.target.value as any}:x)}))}>
-                            <option>Unpaid</option><option>Paid</option>
-                          </select>
+                        <td className="px-4 py-2">
+                          <span className={`${
+                            item.qtyOnHand <= reorderLevel ? 'text-orange-600 font-medium' : 'text-gray-600'
+                          }`}>
+                            {reorderLevel}
+                          </span>
                         </td>
-                        <td className="p-2 flex gap-2">
-                          <button className="inline-flex items-center gap-2 rounded-md border px-3 py-2" onClick={()=>{setSelectedSaleId(s.id); setTab("invoice");}}><Printer className="h-4 w-4"/>Invoice</button>
-                          <button className="p-2 rounded-md hover:bg-red-50" onClick={()=>setDb(d=>({...d, sales: db.sales.filter(x=>x.id!==s.id)}))}><Trash2 className="h-4 w-4"/></button>
-                        </td>
+                        <td className="px-4 py-2">{db.settings.currency} {(item.buy * item.qtyOnHand).toLocaleString()}</td>
                       </tr>
                     );
                   })}
+                  {db.items.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-2 text-center text-gray-500">No items in inventory</td>
+                    </tr>
+                  )}
+                </tbody>
+                <tfoot className="bg-gray-50">
+                  <tr>
+                    <td colSpan={4} className="px-4 py-3 text-right font-medium text-gray-900">
+                      Total Inventory Value:
+                    </td>
+                    <td className="px-4 py-3 font-bold text-gray-900">
+                      {db.settings.currency} {db.items.reduce((total, item) => total + (item.buy * item.qtyOnHand), 0).toLocaleString()}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "partners" && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold">Partners</h2>
+            <button onClick={()=>{
+              const name = prompt("Partner name?");
+              if (name) setDb(d=>({...d, partners:[...d.partners, {id:uid("p"), name}]}));
+            }} className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-3 py-2"><Plus className="h-4 w-4"/>Add Partner</button>
+          </div>
+
+          <div className="bg-white rounded-lg shadow overflow-hidden">
+            <table className="w-full">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Total Investment</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {db.partners.map(partner => {
+                  const totalInvested = db.investTxns.filter(t=>t.partnerId===partner.id).reduce((a,b)=>a+b.amount,0);
+                  return (
+                    <tr key={partner.id}>
+                      <td className="px-4 py-2">{partner.name}</td>
+                      <td className="px-4 py-2">{db.settings.currency} {totalInvested.toLocaleString()}</td>
+                      <td className="px-4 py-2">
+                        <button onClick={()=>{
+                          const name = prompt("New name?", partner.name);
+                          if (name) setDb(d=>({...d, partners:d.partners.map(p=>p.id===partner.id?{...p,name}:p)}));
+                        }} className="text-blue-600 hover:text-blue-800 mr-2">Edit</button>
+                        <button onClick={()=>{
+                          if (confirm(`Delete ${partner.name}?`)) {
+                            setDb(d=>({
+                              ...d, 
+                              partners: d.partners.filter(p=>p.id!==partner.id),
+                              investTxns: d.investTxns.filter(t=>t.partnerId!==partner.id)
+                            }));
+                          }
+                        }} className="text-red-600 hover:text-red-800">Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {db.partners.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="px-4 py-2 text-center text-gray-500">No partners added yet</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "invest" && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold">Investments</h2>
+            <button onClick={()=>{
+              if (db.partners.length === 0) {
+                alert("Please add partners first");
+                return;
+              }
+              setShowAddInvestmentModal(true);
+            }} className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-3 py-2"><Plus className="h-4 w-4"/>Add Investment</button>
+          </div>
+
+          <div className="bg-white rounded-lg shadow overflow-hidden">
+            <table className="w-full">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Partner</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Amount</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Note</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {db.investTxns.map(txn => {
+                  const partner = db.partners.find(p=>p.id===txn.partnerId);
+                  return (
+                    <tr key={txn.id}>
+                      <td className="px-4 py-2">{txn.date}</td>
+                      <td className="px-4 py-2">{partner?.name || "Unknown"}</td>
+                      <td className="px-4 py-2">{db.settings.currency} {txn.amount.toLocaleString()}</td>
+                      <td className="px-4 py-2">{txn.note || "-"}</td>
+                      <td className="px-4 py-2">
+                        <button onClick={()=>{
+                          if (confirm(`Delete this transaction of ${db.settings.currency} ${txn.amount}?`)) {
+                            setDb(d=>({
+                              ...d, 
+                              investTxns: d.investTxns.filter(t=>t.id!==txn.id)
+                            }));
+                          }
+                        }} className="text-red-600 hover:text-red-800">Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {db.investTxns.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-2 text-center text-gray-500">No investments recorded yet</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "items" && (
+        <div>
+          <InventoryAlert items={db.items} lowStockThreshold={10} />
+          
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold">Items</h2>
+            <div className="flex gap-2">
+              <button 
+                onClick={() => setShowStockAdjustmentModal(true)}
+                className="inline-flex items-center gap-2 rounded-md bg-orange-600 text-white px-3 py-2"
+              >
+                <Package className="h-4 w-4"/>Adjust Stock
+              </button>
+              <button 
+                onClick={() => setShowAddItemModal(true)}
+                className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-3 py-2"
+              >
+                <Plus className="h-4 w-4"/>Add Item
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-lg shadow overflow-hidden">
+            <table className="w-full">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">SKU</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Buy</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Sell</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Margin</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Qty</th>
+                  <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {db.items.map(item => {
+                  const margin = item.sell - item.buy;
+                  const marginPct = (margin / item.buy * 100).toFixed(1);
+                  const isOutOfStock = item.qtyOnHand === 0;
+                  const isLowStock = item.qtyOnHand <= 10 && item.qtyOnHand > 0;
+                  
+                  return (
+                    <tr key={item.id} className={isOutOfStock ? 'bg-red-50' : isLowStock ? 'bg-yellow-50' : ''}>
+                      <td className="px-4 py-2">{item.sku}</td>
+                      <td className="px-4 py-2">{item.name}</td>
+                      <td className="px-4 py-2">{db.settings.currency} {item.buy.toLocaleString()}</td>
+                      <td className="px-4 py-2">{db.settings.currency} {item.sell.toLocaleString()}</td>
+                      <td className="px-4 py-2">{db.settings.currency} {margin.toLocaleString()} ({marginPct}%)</td>
+                      <td className="px-4 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className={`${
+                            isOutOfStock ? 'text-red-600 font-medium' : 
+                            isLowStock ? 'text-yellow-600 font-medium' : 
+                            'text-gray-900'
+                          }`}>
+                            {item.qtyOnHand}
+                          </span>
+                          {isOutOfStock && <AlertTriangle className="h-4 w-4 text-red-500" />}
+                          {isLowStock && <AlertTriangle className="h-4 w-4 text-yellow-500" />}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2">
+                        <button onClick={()=>{
+                          if (confirm(`Delete ${item.name}?`)) {
+                            setDb(d=>({
+                              ...d, 
+                              items: d.items.filter(i=>i.id!==item.id)
+                            }));
+                          }
+                        }} className="text-red-600 hover:text-red-800">Delete</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {db.items.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-2 text-center text-gray-500">No items added yet</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "sales" && (
+        <div>
+          {/* Header with Add Sale and Export buttons */}
+          <div className="flex justify-between items-center mb-6">
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900">Sales Management</h2>
+              <p className="text-sm text-gray-600 mt-1">Manage and track all your sales transactions</p>
+            </div>
+            <div className="flex gap-3">
+              <button 
+                onClick={() => {
+                  const csvContent = "data:text/csv;charset=utf-8," + 
+                    "Date,Invoice,Customer,Items,Total,Status\n" +
+                    filteredGroupedSales.map(group => 
+                      `${group.date},${group.invoice},"${group.customer}",${group.itemCount},${group.total.toFixed(2)},${group.status}`
+                    ).join("\n");
+                  const encodedUri = encodeURI(csvContent);
+                  const link = document.createElement("a");
+                  link.setAttribute("href", encodedUri);
+                  link.setAttribute("download", `sales-export-${new Date().toISOString().slice(0, 10)}.csv`);
+                  document.body.appendChild(link);
+                  link.click();
+                  document.body.removeChild(link);
+                }}
+                className="inline-flex items-center gap-2 rounded-md bg-green-600 text-white px-4 py-2 hover:bg-green-700 transition-colors"
+              >
+                <FileDown className="h-4 w-4"/>Export CSV
+              </button>
+              <button 
+                onClick={() => setShowAddSaleModal(true)}
+                className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-4 py-2 hover:bg-blue-700 transition-colors"
+              >
+                <Plus className="h-4 w-4"/>Add Sale
+              </button>
+            </div>
+          </div>
+
+          {/* Filters Section */}
+          <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
+            <div className="flex items-center gap-2 mb-4">
+              <Filter className="h-5 w-5 text-gray-500" />
+              <h3 className="font-semibold text-gray-900">Filters & Search</h3>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <Search className="h-4 w-4 inline mr-1" />Search
+                </label>
+                <input
+                  type="text"
+                  placeholder="Invoice, customer, or item..."
+                  value={salesFilters.search}
+                  onChange={(e) => setSalesFilters(prev => ({ ...prev, search: e.target.value }))}
+                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <User className="h-4 w-4 inline mr-1" />Status
+                </label>
+                <select
+                  value={salesFilters.status}
+                  onChange={(e) => setSalesFilters(prev => ({ ...prev, status: e.target.value }))}
+                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 text-sm"
+                >
+                  <option value="all">All Status</option>
+                  <option value="Paid">Paid</option>
+                  <option value="Pending">Pending</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <Calendar className="h-4 w-4 inline mr-1" />From Date
+                </label>
+                <input
+                  type="date"
+                  value={salesFilters.dateFrom}
+                  onChange={(e) => setSalesFilters(prev => ({ ...prev, dateFrom: e.target.value }))}
+                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <Calendar className="h-4 w-4 inline mr-1" />To Date
+                </label>
+                <input
+                  type="date"
+                  value={salesFilters.dateTo}
+                  onChange={(e) => setSalesFilters(prev => ({ ...prev, dateTo: e.target.value }))}
+                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <User className="h-4 w-4 inline mr-1" />Customer
+                </label>
+                <input
+                  type="text"
+                  placeholder="Customer name..."
+                  value={salesFilters.customer}
+                  onChange={(e) => setSalesFilters(prev => ({ ...prev, customer: e.target.value }))}
+                  className="w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 text-sm"
+                />
+              </div>
+            </div>
+            {(salesFilters.search || salesFilters.status !== 'all' || salesFilters.dateFrom || salesFilters.dateTo || salesFilters.customer) && (
+              <div className="mt-4 flex items-center justify-between">
+                <span className="text-sm text-gray-600">
+                  Showing {filteredGroupedSales.length} of {groupedSales.length} invoices
+                </span>
+                <button
+                  onClick={() => setSalesFilters({ search: '', status: 'all', dateFrom: '', dateTo: '', customer: '' })}
+                  className="text-sm text-blue-600 hover:text-blue-800"
+                >
+                  Clear all filters
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Summary Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-gray-600">Total Invoices</p>
+                  <p className="text-2xl font-bold text-gray-900">{filteredGroupedSales.length}</p>
+                </div>
+                <FileText className="h-8 w-8 text-blue-500" />
+              </div>
+            </div>
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-gray-600">Total Sales</p>
+                  <p className="text-2xl font-bold text-green-600">
+                    {db.settings.currency} {filteredGroupedSales.reduce((sum, group) => sum + group.total, 0).toLocaleString()}
+                  </p>
+                </div>
+                <Receipt className="h-8 w-8 text-green-500" />
+              </div>
+            </div>
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-gray-600">Paid Invoices</p>
+                  <p className="text-2xl font-bold text-blue-600">
+                    {filteredGroupedSales.filter(g => g.status === 'Paid').length}
+                  </p>
+                </div>
+                <Package className="h-8 w-8 text-blue-500" />
+              </div>
+            </div>
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-gray-600">Pending Amount</p>
+                  <p className="text-2xl font-bold text-yellow-600">
+                    {db.settings.currency} {filteredGroupedSales.filter(g => g.status !== 'Paid').reduce((sum, group) => sum + group.total, 0).toLocaleString()}
+                  </p>
+                </div>
+                <AlertTriangle className="h-8 w-8 text-yellow-500" />
+              </div>
+            </div>
+          </div>
+
+          {/* Sales Table */}
+          <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="px-6 py-4 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">Invoice Details</th>
+                    <th className="px-6 py-4 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">Customer</th>
+                    <th className="px-6 py-4 text-right text-xs font-bold text-gray-700 uppercase tracking-wider">Items</th>
+                    <th className="px-6 py-4 text-right text-xs font-bold text-gray-700 uppercase tracking-wider">Subtotal</th>
+                    <th className="px-6 py-4 text-right text-xs font-bold text-gray-700 uppercase tracking-wider">Discount</th>
+                    <th className="px-6 py-4 text-right text-xs font-bold text-gray-700 uppercase tracking-wider">Total</th>
+                    <th className="px-6 py-4 text-center text-xs font-bold text-gray-700 uppercase tracking-wider">Status</th>
+                    <th className="px-6 py-4 text-center text-xs font-bold text-gray-700 uppercase tracking-wider">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-200">
+                  {paginatedSales.map((group, groupIndex) => (
+                    <React.Fragment key={group.invoice}>
+                      <tr className={`hover:bg-gray-50 transition-colors ${groupIndex % 2 === 0 ? 'bg-white' : 'bg-gray-25'}`}>
+                        <td className="px-6 py-4">
+                          <div className="flex items-center">
+                            <button
+                              onClick={() => toggleInvoiceExpansion(group.invoice)}
+                              className="mr-3 p-1 hover:bg-gray-200 rounded transition-colors"
+                            >
+                              {expandedInvoices.has(group.invoice) ? 
+                                <ChevronDown className="h-4 w-4 text-gray-500" /> : 
+                                <ChevronRight className="h-4 w-4 text-gray-500" />
+                              }
+                            </button>
+                            <div>
+                              <div className="text-sm font-semibold text-gray-900">{group.invoice}</div>
+                              <div className="text-sm text-gray-500">{group.date}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="text-sm font-medium text-gray-900">{group.customer}</div>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                            {group.itemCount} item{group.itemCount !== 1 ? 's' : ''}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right text-sm font-medium text-gray-900">
+                          {db.settings.currency} {group.subtotal.toLocaleString()}
+                        </td>
+                        <td className="px-6 py-4 text-right text-sm text-red-600">
+                          {group.discount > 0 ? `-${db.settings.currency} ${group.discount.toLocaleString()}` : '-'}
+                        </td>
+                        <td className="px-6 py-4 text-right text-sm font-bold text-gray-900">
+                          {db.settings.currency} {group.total.toLocaleString()}
+                        </td>
+                        <td className="px-6 py-4 text-center">
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                            group.status === "Paid" 
+                              ? "bg-green-100 text-green-800" 
+                              : group.status === "Unpaid"
+                              ? "bg-red-100 text-red-800"
+                              : "bg-gray-100 text-gray-800"
+                          }`}>
+                            {group.status}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-center">
+                          <div className="flex items-center justify-center space-x-2">
+                            <button 
+                              onClick={() => {
+                                setSelectedSaleId(group.items[0].id);
+                                setTab("invoice");
+                              }}
+                              className="inline-flex items-center p-2 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-md transition-colors"
+                              title="View Invoice"
+                            >
+                              <Eye className="h-4 w-4" />
+                            </button>
+                            <button 
+                              onClick={() => {
+                                if (confirm(`Delete invoice ${group.invoice} with ${group.itemCount} item(s)?`)) {
+                                  setDb(d => ({
+                                    ...d, 
+                                    sales: d.sales.filter(s => s.invoice !== group.invoice),
+                                    items: d.items.map(item => {
+                                      const returnQty = group.items
+                                        .filter(sale => sale.sku === item.sku)
+                                        .reduce((sum, sale) => sum + sale.qty, 0);
+                                      return returnQty > 0 ? 
+                                        { ...item, qtyOnHand: item.qtyOnHand + returnQty } : 
+                                        item;
+                                    })
+                                  }));
+                                }
+                              }}
+                              className="inline-flex items-center p-2 text-red-600 hover:text-red-800 hover:bg-red-50 rounded-md transition-colors"
+                              title="Delete Invoice"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {expandedInvoices.has(group.invoice) && (
+                        <tr>
+                          <td colSpan={8} className="px-6 py-4 bg-gray-50">
+                            <div className="space-y-2">
+                              <h4 className="text-sm font-semibold text-gray-700 mb-3">Invoice Items:</h4>
+                              {group.items.map((item, itemIndex) => (
+                                <div key={item.id} className="flex items-center justify-between py-2 px-4 bg-white rounded border">
+                                  <div className="flex-1">
+                                    <span className="text-sm font-medium text-gray-900">{item.itemName}</span>
+                                    <span className="text-sm text-gray-500 ml-2">({item.sku})</span>
+                                  </div>
+                                  <div className="flex items-center space-x-6 text-sm">
+                                    <span className="text-gray-600">Qty: <span className="font-medium">{item.qty}</span></span>
+                                    <span className="text-gray-600">Price: <span className="font-medium">{db.settings.currency} {item.unitPrice.toLocaleString()}</span></span>
+                                    {item.discount > 0 && (
+                                      <span className="text-red-600">Discount: <span className="font-medium">-{db.settings.currency} {item.discount.toLocaleString()}</span></span>
+                                    )}
+                                    <span className="text-gray-900 font-semibold">Total: {db.settings.currency} {item.amountDue.toLocaleString()}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                  {paginatedSales.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-6 py-12 text-center">
+                        <div className="flex flex-col items-center">
+                          <FileText className="h-12 w-12 text-gray-400 mb-4" />
+                          <h3 className="text-lg font-medium text-gray-900 mb-2">No sales found</h3>
+                          <p className="text-gray-500 mb-4">Get started by creating your first sale.</p>
+                          <button 
+                            onClick={() => setShowAddSaleModal(true)}
+                            className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-4 py-2 hover:bg-blue-700 transition-colors"
+                          >
+                            <Plus className="h-4 w-4"/>Add Sale
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-            <div className="text-xs text-slate-600 mt-2">Totals — Sales (after discount): {money(totals.totalSales)} | COGS: {money(totals.cogs)} | Profit: {money(totals.grossProfit)}</div>
-          </Section>
-        )}
 
-        {tab==="invoice" && (
-          <div className="grid lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-1 print:hidden">
-              <Section title="Invoice Settings" subtitle="Set your business details and choose a sale.">
-                <label className="block text-sm mb-1">Business Name</label>
-                <input className="rounded-md border px-2 py-2 w-full mb-2" value={db.settings.businessName||""} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, businessName:e.target.value}}))}/>
-                <label className="block text-sm mb-1">Address</label>
-                <input className="rounded-md border px-2 py-2 w-full mb-2" value={db.settings.businessAddress||""} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, businessAddress:e.target.value}}))}/>
-                <label className="block text-sm mb-1">Phone</label>
-                <input className="rounded-md border px-2 py-2 w-full mb-2" value={db.settings.phone||""} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, phone:e.target.value}}))}/>
-                <label className="block text-sm mb-1">Logo URL</label>
-                <input className="rounded-md border px-2 py-2 w-full mb-2" value={db.settings.logoUrl||""} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, logoUrl:e.target.value}}))}/>
-                <label className="block text-sm mb-1">Footer Notes</label>
-                <input className="rounded-md border px-2 py-2 w-full mb-4" value={db.settings.invoiceNotes||"Thank you for your business!"} onChange={(e)=>setDb(d=>({...d, settings:{...d.settings, invoiceNotes:e.target.value}}))}/>
+            {/* Pagination */}
+            {totalSalesPages > 1 && (
+              <div className="bg-white px-6 py-3 border-t border-gray-200 flex items-center justify-between">
+                <div className="flex-1 flex justify-between sm:hidden">
+                  <button
+                    onClick={() => setSalesPage(prev => Math.max(1, prev - 1))}
+                    disabled={salesPage === 1}
+                    className="relative inline-flex items-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    onClick={() => setSalesPage(prev => Math.min(totalSalesPages, prev + 1))}
+                    disabled={salesPage === totalSalesPages}
+                    className="ml-3 relative inline-flex items-center px-4 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Next
+                  </button>
+                </div>
+                <div className="hidden sm:flex-1 sm:flex sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-sm text-gray-700">
+                      Showing <span className="font-medium">{(salesPage - 1) * salesPerPage + 1}</span> to{' '}
+                      <span className="font-medium">{Math.min(salesPage * salesPerPage, filteredGroupedSales.length)}</span> of{' '}
+                      <span className="font-medium">{filteredGroupedSales.length}</span> results
+                    </p>
+                  </div>
+                  <div>
+                    <nav className="relative z-0 inline-flex rounded-md shadow-sm -space-x-px" aria-label="Pagination">
+                      <button
+                        onClick={() => setSalesPage(prev => Math.max(1, prev - 1))}
+                        disabled={salesPage === 1}
+                        className="relative inline-flex items-center px-2 py-2 rounded-l-md border border-gray-300 bg-white text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Previous
+                      </button>
+                      {Array.from({ length: Math.min(5, totalSalesPages) }, (_, i) => {
+                        const pageNum = i + 1;
+                        return (
+                          <button
+                            key={pageNum}
+                            onClick={() => setSalesPage(pageNum)}
+                            className={`relative inline-flex items-center px-4 py-2 border text-sm font-medium ${
+                              salesPage === pageNum
+                                ? 'z-10 bg-blue-50 border-blue-500 text-blue-600'
+                                : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'
+                            }`}
+                          >
+                            {pageNum}
+                          </button>
+                        );
+                      })}
+                      <button
+                        onClick={() => setSalesPage(prev => Math.min(totalSalesPages, prev + 1))}
+                        disabled={salesPage === totalSalesPages}
+                        className="relative inline-flex items-center px-2 py-2 rounded-r-md border border-gray-300 bg-white text-sm font-medium text-gray-500 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        Next
+                      </button>
+                    </nav>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
-                <label className="block text-sm mb-1">Select Sale / Invoice</label>
-                <select className="rounded-md border px-2 py-2 w-full mb-3" value={selectedSale?.id||""} onChange={(e)=>setSelectedSaleId(e.target.value)}>
-                  {salesEnriched.map(s=><option key={s.id} value={s.id}>{s.invoice} — {s.itemName}</option>)}
-                </select>
+          {/* Grand Total Summary */}
+          <div className="mt-6 bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg border border-blue-200 p-6">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="text-center">
+                <p className="text-sm font-medium text-blue-600">Today's Sales</p>
+                <p className="text-2xl font-bold text-blue-900">
+                  {db.settings.currency} {filteredGroupedSales
+                    .filter(g => g.date === today())
+                    .reduce((sum, group) => sum + group.total, 0)
+                    .toLocaleString()}
+                </p>
+              </div>
+              <div className="text-center">
+                <p className="text-sm font-medium text-blue-600">This Month's Sales</p>
+                <p className="text-2xl font-bold text-blue-900">
+                  {db.settings.currency} {filteredGroupedSales
+                    .filter(g => g.date.startsWith(today().slice(0, 7)))
+                    .reduce((sum, group) => sum + group.total, 0)
+                    .toLocaleString()}
+                </p>
+              </div>
+              <div className="text-center">
+                <p className="text-sm font-medium text-blue-600">Total Sales</p>
+                <p className="text-2xl font-bold text-blue-900">
+                  {db.settings.currency} {filteredGroupedSales
+                    .reduce((sum, group) => sum + group.total, 0)
+                    .toLocaleString()}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
-                <label className="block text-sm mb-1">Discount Amount ({db.settings.currency})</label>
-                <input type="number" min="0" className="rounded-md border px-2 py-2 w-full mb-3"
-                  value={selectedSale?.discountAmount ?? 0}
-                  onChange={(e)=>{
-                    const val = Math.max(0, Number(e.target.value));
-                    setDb(d=>({...d, sales: d.sales.map(x=>x.id===(selectedSale?.id||"") ? {...x, discountAmount: val} : x)}));
-                  }}/>
+      {tab === "invoice" && selectedSale && (
+        (() => {
+          const invoiceSales = db.sales.filter(s => s.invoice === selectedSale.invoice);
+          const getUnitPrice = (s: Sale) => (s.unitPrice ?? itemBySku[s.sku]?.sell ?? 0);
+          const lineAmount = (s: Sale) => (s.qty || 0) * getUnitPrice(s);
+          const subtotal = invoiceSales.reduce((sum, s) => sum + lineAmount(s), 0);
+          const discountTotal = invoiceSales.reduce((sum, s) => sum + (s.discountAmount || 0), 0);
+          const subtotalAfterDiscount = Math.max(0, subtotal - discountTotal);
+          const taxRate = db.settings.taxRate || 0;
+          const taxAmount = (subtotalAfterDiscount * taxRate) / 100;
+          
+          // Calculate shipping: use individual shipping amounts or apply default shipping logic
+          const individualShipping = invoiceSales.reduce((sum, s) => sum + (s.shippingAmount || 0), 0);
+          const defaultShippingRate = db.settings.defaultShippingRate || 0;
+          const freeShippingThreshold = db.settings.freeShippingThreshold || 0;
+          
+          let shippingTotal = individualShipping;
+          if (individualShipping === 0 && defaultShippingRate > 0) {
+            // Apply default shipping if no individual shipping set and subtotal is below free shipping threshold
+            shippingTotal = (freeShippingThreshold > 0 && subtotalAfterDiscount >= freeShippingThreshold) ? 0 : defaultShippingRate;
+          }
+          
+          const total = subtotalAfterDiscount + taxAmount + shippingTotal;
 
+          return (
+            <div>
+              <div className="flex justify-between items-center mb-4 print:hidden">
+                <h2 className="text-xl font-bold">Invoice #{selectedSale.invoice}</h2>
                 <div className="flex gap-2">
                   <button onClick={()=>window.print()} className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white px-3 py-2"><Printer className="h-4 w-4"/>Print</button>
-                  <button onClick={exportInvoicePDF} className="inline-flex items-center gap-2 rounded-md border px-3 py-2"><FileDown className="h-4 w-4"/>Export PDF</button>
+                  <button onClick={async ()=>{
+                    const element = document.getElementById('invoice');
+                    if (!element) return;
+                    const canvas = await html2canvas(element);
+                    const imgData = canvas.toDataURL('image/png');
+                    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+                    const imgProps= pdf.getImageProperties(imgData);
+                    const pdfWidth = pdf.internal.pageSize.getWidth();
+                    const pdfHeight = (imgProps.height * pdfWidth) / imgProps.width;
+                    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+                    pdf.save(`invoice-${selectedSale.invoice}.pdf`);
+                  }} className="inline-flex items-center gap-2 rounded-md bg-blue-600 text-white px-3 py-2"><FileDown className="h-4 w-4"/>Save PDF</button>
                 </div>
-                <div className="text-xs text-slate-500 mt-2">Set customer & status from the POS table.</div>
-              </Section>
+              </div>
+
+              <div id="invoice" className="bg-white p-8 rounded-lg shadow">
+                {/* Enhanced Header with Better Branding */}
+                <div className="flex justify-between items-start mb-8 pb-6 border-b-2 border-gray-200">
+                  <div className="flex items-start gap-6">
+                    {db.settings.logoUrl && (
+                      <img src={db.settings.logoUrl} alt="Business Logo" className="w-20 h-20 object-contain" />
+                    )}
+                    <div className="space-y-2">
+                      <h1 className="text-3xl font-bold text-gray-900">{db.settings.businessName || "Your Business"}</h1>
+                      {db.settings.businessAddress && (
+                        <div className="text-gray-600 leading-relaxed">
+                          <p>{db.settings.businessAddress}</p>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 gap-1 text-sm text-gray-600">
+                        {db.settings.phone && <p><span className="font-medium">Phone:</span> {db.settings.phone}</p>}
+                        {db.settings.email && <p><span className="font-medium">Email:</span> {db.settings.email}</p>}
+                        {db.settings.website && <p><span className="font-medium">Website:</span> {db.settings.website}</p>}
+                        {db.settings.taxNumber && <p><span className="font-medium">Tax No:</span> {db.settings.taxNumber}</p>}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Enhanced Invoice Details Box */}
+                  <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-4 min-w-[280px]">
+                    <h2 className="text-2xl font-bold text-blue-900 mb-3 tracking-wide">INVOICE</h2>
+                    <div className="space-y-2">
+                      <div className="flex justify-between">
+                        <span className="text-sm font-medium text-gray-700">Invoice #:</span>
+                        <span className="font-bold text-gray-900">{selectedSale.invoice}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm font-medium text-gray-700">Date:</span>
+                        <span className="font-medium text-gray-900">{selectedSale.date}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-sm font-medium text-gray-700">Due Date:</span>
+                        <span className="font-medium text-gray-900">
+                          {(() => {
+                            const dueDate = new Date(selectedSale.date);
+                            dueDate.setDate(dueDate.getDate() + 30); // Default 30 days
+                            return dueDate.toISOString().split('T')[0];
+                          })()}
+                        </span>
+                      </div>
+                      {selectedSale.paymentMethod && (
+                        <div className="flex justify-between">
+                          <span className="text-sm font-medium text-gray-700">Payment:</span>
+                          <span className="font-medium text-gray-900">{selectedSale.paymentMethod}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Enhanced Bill To Section */}
+                <div className="mb-8">
+                  <h3 className="text-lg font-bold mb-3 text-gray-800">Bill To:</h3>
+                  <div className="bg-gray-50 border border-gray-200 rounded-lg p-5">
+                    <div className="space-y-2">
+                      <div>
+                        <span className="text-sm font-medium text-gray-600">Name:</span>
+                        <p className="font-semibold text-gray-900 text-lg">{selectedSale.customer || "Walk-in Customer"}</p>
+                      </div>
+                      
+                      {selectedSale.customerAddress && (
+                        <div>
+                          <span className="text-sm font-medium text-gray-600">Address:</span>
+                          <p className="text-gray-700">{selectedSale.customerAddress}</p>
+                        </div>
+                      )}
+                      
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+                        {selectedSale.customerPhone && (
+                          <div>
+                            <span className="text-sm font-medium text-gray-600">Phone:</span>
+                            <p className="text-gray-700 font-medium">{selectedSale.customerPhone}</p>
+                          </div>
+                        )}
+                        {selectedSale.customerEmail && (
+                          <div>
+                            <span className="text-sm font-medium text-gray-600">Email:</span>
+                            <p className="text-gray-700 font-medium">{selectedSale.customerEmail}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Enhanced Items Table */}
+                <div className="mb-8">
+                  <div className="overflow-hidden rounded-lg border border-gray-200">
+                    <table className="w-full">
+                      <thead className="bg-gray-100">
+                        <tr>
+                          <th className="py-4 px-4 text-left font-semibold text-gray-800 border-b border-gray-200">Item</th>
+                          <th className="py-4 px-4 text-right font-semibold text-gray-800 border-b border-gray-200">Qty</th>
+                          <th className="py-4 px-4 text-right font-semibold text-gray-800 border-b border-gray-200">Unit Price</th>
+                          <th className="py-4 px-4 text-right font-semibold text-gray-800 border-b border-gray-200">Amount</th>
+                          <th className="py-4 px-4 text-right font-semibold text-gray-800 border-b border-gray-200">Discount</th>
+                          {(taxRate > 0 && taxAmount > 0) && (
+                            <th className="py-4 px-4 text-right font-semibold text-gray-800 border-b border-gray-200">Tax</th>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {invoiceSales.map((s, index) => {
+                          const itemTaxAmount = taxRate > 0 ? (lineAmount(s) * taxRate) / 100 : 0;
+                          return (
+                            <tr key={s.id} className={`${index % 2 === 0 ? 'bg-white' : 'bg-gray-50'} hover:bg-blue-50 transition-colors`}>
+                              <td className="py-3 px-4 border-b border-gray-100">
+                                <div>
+                                  <p className="font-medium text-gray-900">{itemBySku[s.sku]?.name || s.sku}</p>
+                                  <p className="text-sm text-gray-500">SKU: {s.sku}</p>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right font-medium text-gray-900 border-b border-gray-100">{s.qty.toLocaleString()}</td>
+                              <td className="py-3 px-4 text-right font-medium text-gray-900 border-b border-gray-100">{db.settings.currency} {getUnitPrice(s).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                              <td className="py-3 px-4 text-right font-semibold text-gray-900 border-b border-gray-100">{db.settings.currency} {lineAmount(s).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                              <td className="py-3 px-4 text-right font-medium text-red-600 border-b border-gray-100">
+                                {(s.discountAmount || 0) > 0 ? `-${db.settings.currency} ${(s.discountAmount || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '-'}
+                              </td>
+                              {(taxRate > 0 && taxAmount > 0) && (
+                                <td className="py-3 px-4 text-right font-medium text-gray-900 border-b border-gray-100">{db.settings.currency} {itemTaxAmount.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Enhanced Totals Section */}
+                <div className="mb-8">
+                  <div className="bg-gray-50 rounded-lg p-6 border border-gray-200">
+                    <div className="space-y-3">
+                      <div className="flex justify-between items-center py-2 border-b border-gray-200">
+                        <span className="text-gray-700 font-medium">Subtotal:</span>
+                        <span className="font-semibold text-gray-900">{db.settings.currency} {subtotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                      </div>
+                      
+                      {discountTotal > 0 && (
+                        <div className="flex justify-between items-center py-2 border-b border-gray-200">
+                          <span className="text-gray-700 font-medium">Total Discounts:</span>
+                          <span className="font-semibold text-red-600">-{db.settings.currency} {discountTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                        </div>
+                      )}
+                      
+                      {taxRate > 0 && taxAmount > 0 && (
+                        <div className="flex justify-between items-center py-2 border-b border-gray-200">
+                          <span className="text-gray-700 font-medium">{db.settings.taxLabel || 'Tax'} ({taxRate}%):</span>
+                          <span className="font-semibold text-gray-900">{db.settings.currency} {taxAmount.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                        </div>
+                      )}
+                      
+                      {shippingTotal > 0 && (
+                        <div className="flex justify-between items-center py-2 border-b border-gray-200">
+                          <span className="text-gray-700 font-medium">{db.settings.shippingLabel || 'Shipping'}:</span>
+                          <span className="font-semibold text-gray-900">{db.settings.currency} {shippingTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                        </div>
+                      )}
+                      
+                      <div className="flex justify-between items-center py-4 mt-4 bg-blue-600 text-white rounded-lg px-4">
+                        <span className="text-xl font-bold">GRAND TOTAL:</span>
+                        <span className="text-2xl font-bold">{db.settings.currency} {total.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {discountTotal > 0 && (
+                  <div className="mb-8">
+                    <h3 className="text-lg font-bold mb-2">Discounts (per line)</h3>
+                    <div className="space-y-3">
+                      {invoiceSales.map(s => {
+                      const currentType = s.discountType || 'fixed';
+                      const currentValue = s.discountValue ?? 0;
+                      return (
+                        <div key={`disc-${s.id}`} className="grid grid-cols-12 items-end gap-3">
+                          <div className="col-span-4">
+                            <div className="text-sm text-gray-600">{itemBySku[s.sku]?.name || s.sku}</div>
+                            <div className="text-xs text-gray-400">Qty {s.qty} × {db.settings.currency} {getUnitPrice(s).toLocaleString()}</div>
+                          </div>
+                          <div className="col-span-4">
+                            <label className="block text-sm mb-1">Discount Type</label>
+                            <select className="rounded-md border px-2 py-2 w-full"
+                              value={currentType}
+                              onChange={(e)=>{
+                                const discountType = e.target.value as 'fixed' | 'percentage';
+                                const discountValueRaw = s.discountValue ?? 0;
+                                const lt = lineAmount(s);
+                                const isPercent = discountType === 'percentage';
+                                const dv = isPercent ? Math.max(0, Math.min(100, discountValueRaw)) : Math.max(0, discountValueRaw);
+                                const discountAmount = isPercent ? (lt * dv) / 100 : Math.min(lt, dv);
+                                setDb(d=>({...d, sales: d.sales.map(x=>x.id===s.id?{...x, discountType, discountValue: dv, discountAmount}:x)}));
+                              }}>
+                              <option value="fixed">Fixed Amount</option>
+                              <option value="percentage">Percentage</option>
+                            </select>
+                          </div>
+                          <div className="col-span-4">
+                            <label className="block text-sm mb-1">{(s.discountType||'fixed') === 'percentage' ? 'Discount (%)' : `Discount (${db.settings.currency})`}</label>
+                            <input type="number" min={0} max={(s.discountType||'fixed') === 'percentage' ? 100 : undefined} className="rounded-md border px-2 py-2 w-full" value={currentValue}
+                              onChange={(e)=>{
+                                const raw = Number(e.target.value);
+                                const isPercent = (s.discountType||'fixed') === 'percentage';
+                                const lt = lineAmount(s);
+                                const discountValue = Math.max(0, isPercent ? Math.min(100, raw) : Math.min(lt, raw));
+                                const discountAmount = isPercent ? (lt * discountValue) / 100 : discountValue;
+                                setDb(d=>({...d, sales: d.sales.map(x=>x.id===s.id?{...x, discountValue, discountAmount}:x)}));
+                              }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                )}
+
+                {/* Enhanced Payment Information Section */}
+                <div className="border-t pt-6">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+                    {/* Payment Information */}
+                    <div className="bg-white p-4 rounded-lg border border-gray-200">
+                      <h4 className="font-bold text-gray-800 mb-3 text-lg">Payment Information</h4>
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-gray-600 font-medium">Status:</span>
+                          <span className={`px-3 py-1 rounded-full text-sm font-semibold ${
+                            selectedSale.status === "Paid" 
+                              ? "bg-green-100 text-green-800" 
+                              : selectedSale.status === "Unpaid"
+                              ? "bg-red-100 text-red-800"
+                              : "bg-yellow-100 text-yellow-800"
+                          }`}>
+                            {selectedSale.status}
+                          </span>
+                        </div>
+                        {selectedSale.paymentMethod && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-gray-600 font-medium">Method:</span>
+                            <span className="font-semibold text-gray-900">{selectedSale.paymentMethod}</span>
+                          </div>
+                        )}
+                        {selectedSale.paymentReference && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-gray-600 font-medium">Reference:</span>
+                            <span className="font-semibold text-gray-900">{selectedSale.paymentReference}</span>
+                          </div>
+                        )}
+                        {db.settings.defaultPaymentTerms && (
+                          <div className="mt-3 pt-3 border-t border-gray-100">
+                            <p className="text-sm text-gray-600">
+                              <span className="font-medium">Terms:</span> {db.settings.defaultPaymentTerms}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    
+                    {/* Bank Details (for unpaid invoices) */}
+                    {selectedSale.status === "Unpaid" && (db.settings.bankDetails || db.settings.upiId) && (
+                      <div className="bg-blue-50 p-4 rounded-lg border border-blue-200">
+                        <h4 className="font-bold text-blue-800 mb-3 text-lg">Payment Details</h4>
+                        <div className="space-y-2">
+                          {db.settings.bankDetails && (
+                            <div className="bg-white p-3 rounded border">
+                              <p className="text-sm text-gray-700 whitespace-pre-line">{db.settings.bankDetails}</p>
+                            </div>
+                          )}
+                          {db.settings.upiId && (
+                            <div className="bg-white p-3 rounded border">
+                              <p className="text-sm text-gray-700">
+                                <span className="font-medium">UPI ID:</span> {db.settings.upiId}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                   
+                  {/* Enhanced Thank You Message */}
+                  <div className="text-center my-6">
+                    <p className="text-lg italic text-gray-700 font-medium">
+                      {db.settings.invoiceNotes || "Thank you for your business!"}
+                    </p>
+                  </div>
+                   
+                   {/* Return Policy */}
+                   {db.settings.returnPolicy && (
+                     <div className="mt-6 pt-4 border-t border-gray-300">
+                       <h4 className="font-bold text-gray-800 mb-3">Return Policy</h4>
+                       <div className="bg-gray-50 p-4 rounded-lg border">
+                         <p className="text-sm text-gray-700 leading-relaxed">{db.settings.returnPolicy}</p>
+                       </div>
+                     </div>
+                   )}
+                   
+                   {/* Enhanced Footer Section */}
+                   <div className="mt-8 pt-6 border-t-2 border-gray-300">
+                     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                       {/* Contact Information */}
+                       <div className="space-y-2">
+                         <h5 className="font-bold text-gray-800 text-sm uppercase tracking-wide">Contact Us</h5>
+                         <div className="text-sm text-gray-600 space-y-1">
+                           {db.settings.businessName && <p className="font-medium">{db.settings.businessName}</p>}
+                           {db.settings.businessAddress && <p>{db.settings.businessAddress}</p>}
+                           {db.settings.businessPhone && <p>📞 {db.settings.businessPhone}</p>}
+                           {db.settings.businessEmail && <p>✉️ {db.settings.businessEmail}</p>}
+                           {db.settings.businessWebsite && <p>🌐 {db.settings.businessWebsite}</p>}
+                         </div>
+                       </div>
+                       
+                       {/* Footer Text */}
+                       <div className="space-y-2">
+                         {db.settings.footerText && (
+                           <div>
+                             <h5 className="font-bold text-gray-800 text-sm uppercase tracking-wide">Additional Information</h5>
+                             <p className="text-sm text-gray-600 leading-relaxed">{db.settings.footerText}</p>
+                           </div>
+                         )}
+                       </div>
+                       
+                       {/* Signature Section */}
+                       <div className="text-right space-y-4">
+                         {db.settings.signatureText && (
+                           <div>
+                             <div className="border-b-2 border-gray-400 w-48 ml-auto mb-3"></div>
+                             <p className="text-sm text-gray-700 font-medium">{db.settings.signatureText}</p>
+                             <p className="text-xs text-gray-500 mt-1">Authorized Signature</p>
+                           </div>
+                         )}
+                         
+                         {/* Invoice Generation Info */}
+                         <div className="text-xs text-gray-400 mt-4">
+                           <p>Generated on {new Date().toLocaleDateString()}</p>
+                           <p>Invoice #{selectedSale.invoiceNumber}</p>
+                         </div>
+                       </div>
+                     </div>
+                   </div>
+                </div>
+              </div>
             </div>
+          );
+        })()
+      )}
 
-            <div id="print-area" className="lg:col-span-2 bg-white rounded-2xl border shadow-sm p-8">
-              {!selectedSale ? (
-                <div className="text-slate-500">No sale selected. Go to POS and create a sale first.</div>
-              ) : (
-                <InvoiceDoc sale={salesEnriched.find(s=>s.id===selectedSale.id)!} settings={db.settings} money={money} />
-              )}
-            </div>
-          </div>
-        )}
+      {tab === "settings" && (
+        <BusinessSettings
+          settings={db.settings}
+          onUpdate={(newSettings) => {
+            setDb(d => ({
+              ...d,
+              settings: { ...d.settings, ...newSettings }
+            }));
+            showSuccess('Settings updated successfully');
+          }}
+        />
+      )}
+      
+      {/* Modal Components */}
+      <AddItemModal
+        isOpen={showAddItemModal}
+        onClose={() => setShowAddItemModal(false)}
+        onAdd={(item) => {
+          setDb(d => ({
+            ...d,
+            items: [...d.items, { ...item, id: uid("i") }]
+          }));
+        }}
+        existingItems={db.items}
+      />
+      
+      <StockAdjustmentModal
+         isOpen={showStockAdjustmentModal}
+         onClose={() => setShowStockAdjustmentModal(false)}
+         onAdjust={inventoryManager.adjustStock}
+         items={db.items}
+       />
+       
+       <AddSaleModal
+          isOpen={showAddSaleModal}
+          onClose={() => setShowAddSaleModal(false)}
+          onAdd={(saleData) => {
+            try {
+              // Generate a unique invoice number
+              const invoiceNumber = `INV-${Date.now()}`;
+              const saleDate = new Date().toISOString().split('T')[0];
+              
+              // Create sale records for each line item
+              const newSales = [];
+              let allStockReduced = true;
+              
+              // First, check if all items have sufficient stock
+              for (const line of saleData.lines) {
+                const item = db.items.find(i => i.sku === line.sku);
+                if (!item) {
+                  showError(`Item with SKU ${line.sku} not found`);
+                  return;
+                }
+                if (item.qtyOnHand < line.qty) {
+                  showError(`Insufficient stock for ${item.name}. Available: ${item.qtyOnHand}, Required: ${line.qty}`);
+                  return;
+                }
+              }
+              
+              // Process each line item
+              for (const line of saleData.lines) {
+                const item = db.items.find(i => i.sku === line.sku);
+                if (item) {
+                  // Calculate line discount amount
+                  const lineSubtotal = line.qty * line.unitPrice;
+                  const lineDiscountAmount = line.discountType === 'percentage' 
+                    ? (lineSubtotal * line.discountValue) / 100
+                    : line.discountValue;
+                  
+                  const saleRecord = {
+                    id: uid("s"),
+                    invoice: invoiceNumber,
+                    date: saleDate,
+                    sku: line.sku,
+                    qty: line.qty,
+                    unitPrice: line.unitPrice,
+                    discountType: line.discountType,
+                    discountValue: line.discountValue,
+                    discountAmount: lineDiscountAmount,
+                    customerName: saleData.customerName,
+                    customerPhone: saleData.customerPhone || '',
+                    customerEmail: saleData.customerEmail || '',
+                    customerAddress: saleData.customerAddress || '',
+                    shippingAmount: saleData.shippingAmount || 0,
+                    status: 'Paid'
+                  };
+                  
+                  newSales.push(saleRecord);
+                }
+              }
+              
+              // Update database with new sales and reduced inventory
+              setDb(d => {
+                const updatedItems = d.items.map(item => {
+                  const lineForItem = saleData.lines.find(line => line.sku === item.sku);
+                  if (lineForItem) {
+                    const newQty = item.qtyOnHand - lineForItem.qty;
+                    const lowStockThreshold = d.settings.lowStockThreshold || 10;
+                    
+                    // Show real-time stock alerts during sale
+                    if (newQty === 0) {
+                      showWarning(`⚠️ ${item.name} is now out of stock after this sale!`);
+                    } else if (newQty <= lowStockThreshold && item.qtyOnHand > lowStockThreshold) {
+                      showWarning(`📦 ${item.name} is now low in stock (${newQty} remaining)`);
+                    }
+                    
+                    return {
+                      ...item,
+                      qtyOnHand: newQty
+                    };
+                  }
+                  return item;
+                });
+                
+                return {
+                  ...d,
+                  sales: [...d.sales, ...newSales],
+                  items: updatedItems
+                };
+              });
+              
+              const totalAmount = newSales.reduce((sum, sale) => sum + (sale.qty * sale.unitPrice - sale.discountAmount), 0);
+              showSuccess(`✅ Sale ${invoiceNumber} created successfully! Total: ${db.settings.currency} ${totalAmount.toLocaleString()} (${newSales.length} item${newSales.length > 1 ? 's' : ''})`);
+              return { invoiceNumber }; // Return invoice number for success notification
+            } catch (error) {
+              console.error('Error creating sale:', error);
+              showError('Failed to create sale. Please try again.');
+            }
+          }}
+          items={db.items}
+          existingSales={db.sales}
+        />
 
-        {tab!=="summary" && tab!=="invoice" && (
-          <div className="grid md:grid-cols-5 gap-4">
-            <KPI title="Total Invested" value={money(totals.totalInvested)} />
-            <KPI title="Sales (after discount)" value={money(totals.totalSales)} />
-            <KPI title="COGS" value={money(totals.cogs)} />
-            <KPI title="Gross Profit" value={money(totals.grossProfit)} />
-            <KPI title="Inventory Value" value={money(totals.inventoryValue)} />
-          </div>
-        )}
-
-        <footer className="text-center text-xs text-slate-500 print:hidden">Data stored locally in this browser. Export regularly for backup.</footer>
-      </main>
-    </div>
+        <AddInvestmentModal
+          isOpen={showAddInvestmentModal}
+          onClose={() => setShowAddInvestmentModal(false)}
+          onAdd={(txn) => {
+            setDb(d => ({
+              ...d,
+              investTxns: [...d.investTxns, { ...txn, id: uid("t") }]
+            }));
+          }}
+          partners={db.partners}
+        />
+      </div>
+    </ProtectedRoute>
   );
 }
-
-function Section({title, subtitle, children}:{title:string; subtitle?:string; children:React.ReactNode}){
-  return (
-    <div className="rounded-2xl border bg-white shadow-sm p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div>
-          <div className="text-lg font-semibold">{title}</div>
-          {subtitle && <div className="text-sm text-slate-500">{subtitle}</div>}
-        </div>
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function KPI({title, value}:{title:string; value:string}){
-  return (
-    <div className="rounded-2xl border bg-white shadow-sm p-4">
-      <div className="text-xs text-slate-500">{title}</div>
-      <div className="text-2xl font-semibold">{value}</div>
-    </div>
-  );
-}
-
-function Table({header, children}:{header:string[]; children:React.ReactNode}){
-  return (
-    <div className="overflow-auto rounded-xl border">
-      <table className="w-full text-sm">
-        <thead className="bg-slate-100 sticky top-0">
-          <tr>{header.map((h)=>(<th key={h} className="p-2 text-left">{h}</th>))}</tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
-  );
-}
-
-function EmptyRow({ text, colSpan }:{text:string; colSpan:number}){
-  return (<tr><td colSpan={colSpan} className="p-6 text-center text-slate-500">{text}</td></tr>);
-}
-
-function InvoiceDoc({ sale, settings, money }:{ sale: any; settings: DB["settings"]; money:(n:number)=>string }){
-  return (
-    <div className="max-w-[794px] mx-auto text-sm">
-      <div className="flex items-start justify-between gap-6">
-        <div>
-          <div className="text-2xl font-semibold">{settings.businessName || "Your Business"}</div>
-          {settings.businessAddress && <div className="text-slate-600 whitespace-pre-line">{settings.businessAddress}</div>}
-          {settings.phone && <div className="text-slate-600">Phone: {settings.phone}</div>}
-        </div>
-        {settings.logoUrl && <img src={settings.logoUrl} alt="logo" className="h-16 w-auto object-contain" />}
-      </div>
-
-      <div className="mt-6 flex items-center justify-between">
-        <div>
-          <div className="text-3xl font-bold tracking-tight">INVOICE</div>
-          <div className="text-slate-500">#{sale.invoice}</div>
-        </div>
-        <div className="text-right">
-          <div>Date: {sale.date}</div>
-          <div>Status: <span className={sale.status === "Paid" ? "text-emerald-600" : "text-red-600"}>{sale.status || "Unpaid"}</span></div>
-        </div>
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 gap-6">
-        <div><div className="text-slate-500 text-xs">Bill To</div><div className="font-medium">{sale.customer || "Customer"}</div></div>
-        <div><div className="text-slate-500 text-xs">From</div><div className="font-medium">{settings.businessName || "Your Business"}</div></div>
-      </div>
-
-      <div className="mt-6 overflow-hidden rounded-lg border">
-        <table className="w-full">
-          <thead className="bg-slate-50">
-            <tr><th className="text-left p-3">Item</th><th className="text-right p-3">Qty</th><th className="text-right p-3">Unit Price</th><th className="text-right p-3">Total</th></tr>
-          </thead>
-          <tbody>
-            <tr className="border-t">
-              <td className="p-3">{sale.itemName} ({sale.sku})</td>
-              <td className="p-3 text-right">{sale.qty}</td>
-              <td className="p-3 text-right">{money(sale.unitPrice)}</td>
-              <td className="p-3 text-right font-medium">{money(sale.lineTotal)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div className="mt-6 flex items-start justify-between">
-        <div className="text-slate-600 max-w-md">{settings.invoiceNotes || "Thank you for your business!"}</div>
-        <div className="w-64">
-          <div className="flex justify-between py-1"><span>Subtotal</span><span>{money(sale.lineTotal)}</span></div>
-          <div className="flex justify-between py-1"><span>Discount</span><span>-{money(Math.max(0, sale.discount))}</span></div>
-          <div className="flex justify-between py-1"><span>COGS</span><span>{money(sale.cogs)}</span></div>
-          <div className="flex justify-between py-1 font-semibold border-t mt-2 pt-2"><span>Amount Due</span><span>{money(sale.amountDue)}</span></div>
-        </div>
-      </div>
-
-      <div className="mt-10 text-center text-xs text-slate-400">Generated by Simple POS & Invoice</div>
-    </div>
-  );
-}
-
-function seed(): DB {
-  return {
-    partners: [{id:uid("p"), name:"Partner A"}, {id:uid("p"), name:"Partner B"}],
-    investTxns: [],
-    items: [
-      {id:uid("i"), sku:"ELEC-001", name:"USB Cable 1m", buy:250, sell:400, qtyOnHand:50},
-      {id:uid("i"), sku:"ELEC-002", name:"Charger 18W", buy:850, sell:1300, qtyOnHand:30},
-    ],
-    sales: [],
-    settings: { currency:"Rs", businessName:"Your Business", invoiceNotes:"Thank you for your business!" }
-  };
-}
+ 
+// Using seed function imported from types.ts

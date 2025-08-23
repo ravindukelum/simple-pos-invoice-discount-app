@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Download, Upload, Settings, Receipt, Users, Wallet, Package, Printer, Plus, Trash2, Search, FileDown, LogOut, AlertTriangle, Eye, ChevronDown, ChevronRight, Filter, Calendar, User, FileText, MoreHorizontal } from "lucide-react";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
-import { useAuth } from "./AuthContext";
-import { DatabaseService } from "./DatabaseService";
-import { DB, Partner, InvestTxn, Item, Sale, LS_KEY, uid, today, seed } from "./types";
+import { useAuth } from "./middleware/AuthGuard";
+import { CentralizedDatabaseService } from "./services/CentralizedDatabaseService";
+import { DB, Partner, InvestTxn, Item, Sale, LS_KEY, uid, today, seed, GroupedSales, InvoiceReport, ReportItem } from "./types";
 import { useInventoryManager } from "./hooks/useInventoryManager";
 import { useErrorHandler } from "./hooks/useErrorHandler";
 import InventoryAlert from "./components/InventoryAlert";
@@ -12,16 +12,17 @@ import StockAdjustmentModal from "./components/StockAdjustmentModal";
 import AddItemModal from "./components/AddItemModal";
 import AddSaleModal from "./components/AddSaleModal";
 import Notification from "./components/Notification";
-import ProtectedRoute from "./components/ProtectedRoute";
 import BusinessSettings from "./components/BusinessSettings";
 import AddInvestmentModal from "./components/AddInvestmentModal";
+import UserManagement from "./components/UserManagement";
+import Login from "./Login";
 
 export default function App() {
-  const { currentUser, logout } = useAuth();
+  const { user, userProfile, dbService, loading, signOut, canAccessModule, isAdmin, isCashier } = useAuth();
   const [isLoading, setIsLoading] = useState(true);
   const [db, setDb] = useState<DB>(() => seed());
 
-  const [tab, setTab] = useState<"summary"|"partners"|"invest"|"items"|"sales"|"invoice"|"settings">("summary");
+  const [tab, setTab] = useState<"summary"|"partners"|"invest"|"items"|"sales"|"invoice"|"settings"|"users">("summary");
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const selectedSale = useMemo(() => (db.sales.length ? db.sales.find(s => s.id === selectedSaleId) || db.sales[0] : null), [db.sales, selectedSaleId]);
 
@@ -30,6 +31,7 @@ export default function App() {
   const [showStockAdjustmentModal, setShowStockAdjustmentModal] = useState(false);
   const [showAddSaleModal, setShowAddSaleModal] = useState(false);
   const [showAddInvestmentModal, setShowAddInvestmentModal] = useState(false);
+  const [showUserManagement, setShowUserManagement] = useState(false);
 
   // Error handling
   const { error, showError, showSuccess, showWarning, clearError } = useErrorHandler();
@@ -107,18 +109,16 @@ export default function App() {
         // Remove export metadata
         const { exportDate, version, ...cleanData } = importedData;
         
-        // Validate imported data using DatabaseService
-        if (currentUser) {
-          const dbService = new DatabaseService(currentUser?.id as string || 'default');
+        // Validate imported data using CentralizedDatabaseService
+        if (user && dbService) {
           const validation = dbService.validateData(cleanData);
           
           if (validation.isValid) {
             // Create backup before import
-            const dbServiceForBackup = new DatabaseService(currentUser.id);
             const backupData = { ...db, _schemaVersion: 3 };
             try {
               const MigrationManager = await import('./utils/migrationManager').then(m => m.MigrationManager);
-              MigrationManager.createBackup(backupData, currentUser.id);
+              MigrationManager.createBackup(backupData, user.id);
             } catch (backupError) {
               const errorMessage = backupError instanceof Error ? backupError.message : String(backupError);
               console.warn('Failed to create backup before import:', errorMessage);
@@ -129,8 +129,7 @@ export default function App() {
              // Save imported data to database
              setTimeout(async () => {
                try {
-                 const svc = new DatabaseService(currentUser.id);
-                 await svc.saveData('complete_db', cleanData);
+                 await dbService.saveData(cleanData);
                } catch (saveError) {
                  const errorMessage = saveError instanceof Error ? saveError.message : String(saveError);
                  console.error('Failed to save imported data:', errorMessage);
@@ -204,11 +203,11 @@ export default function App() {
         const lineTotal = (sale.unitPrice || item?.sell || 0) * sale.qty;
         
         acc[sale.invoice].items.push({
-          sku: sale.sku,
+
           name: item?.name || sale.sku,
           qty: sale.qty,
           unitPrice: sale.unitPrice || item?.sell || 0,
-          lineTotal
+
         });
         
         acc[sale.invoice].subtotal += lineTotal;
@@ -217,16 +216,16 @@ export default function App() {
         acc[sale.invoice].total = acc[sale.invoice].subtotal - acc[sale.invoice].discount + acc[sale.invoice].tax;
         
         return acc;
-      }, {} as any);
+      }, {} as GroupedSales);
       
       const reportData = Object.values(groupedSales);
-      const totalSales = reportData.reduce((sum: number, invoice: any) => sum + invoice.total, 0);
+      const totalSales = reportData.reduce((sum: number, invoice: InvoiceReport) => sum + invoice.total, 0);
       const totalInvoices = reportData.length;
       
       // Create CSV content
       const csvHeader = 'Invoice,Date,Customer,Items,Subtotal,Discount,Tax,Total\n';
-      const csvRows = reportData.map((invoice: any) => {
-        const itemsStr = invoice.items.map((item: any) => `${item.name} (${item.qty}x${db.settings.currency}${item.unitPrice})`).join('; ');
+      const csvRows = reportData.map((invoice: InvoiceReport) => {
+        const itemsStr = invoice.items.map((item: ReportItem) => `${item.name} (${item.qty}x${db.settings.currency}${item.unitPrice})`).join('; ');
         return `${invoice.invoice},${invoice.date},"${invoice.customer}","${itemsStr}",${invoice.subtotal.toFixed(2)},${invoice.discount.toFixed(2)},${invoice.tax.toFixed(2)},${invoice.total.toFixed(2)}`;
       }).join('\n');
       
@@ -253,80 +252,67 @@ export default function App() {
     }
   };
 
-  // Load data from Firebase when user logs in
+  // Load data from centralized database when user logs in
   useEffect(() => {
-    if (currentUser) {
-      const dbService = new DatabaseService(currentUser?.id || 'default');
-      
-      // Load complete DB with schema validation and migration
-      dbService.loadData('complete_db').then((loadedData) => {
-        if (loadedData) {
-          // Validate the loaded data
-          let dataToLoad = loadedData;
-          let validation = dbService.validateData(dataToLoad);
-          
-          // If validation fails, try to repair the data
-          if (!validation.isValid) {
-            console.log('Firebase data validation failed, attempting to repair:', validation.errors);
-            dataToLoad = repairDataIntegrity(loadedData);
-            validation = dbService.validateData(dataToLoad);
-          }
-          
-          if (validation.isValid) {
-            setDb(dataToLoad);
-            console.log('Data loaded and validated successfully');
+    if (!loading) {
+      if (user && dbService) {
+        // Load complete DB with schema validation and migration
+        dbService.loadData().then((loadedData) => {
+          if (loadedData) {
+            // Apply role-based filtering for cashiers
+            let dataToLoad = isCashier() ? dbService.getFilteredData(loadedData) : loadedData;
+            
+            // Validate the loaded data
+            let validation = dbService.validateData(dataToLoad);
+            
+            // If validation fails, try to repair the data
+            if (!validation.isValid) {
+              console.log('Database data validation failed, attempting to repair:', validation.errors);
+              dataToLoad = repairDataIntegrity(loadedData);
+              validation = dbService.validateData(dataToLoad);
+            }
+            
+            if (validation.isValid) {
+              setDb(dataToLoad);
+              console.log('Data loaded and validated successfully');
+            } else {
+              console.error('Data repair failed:', validation.errors);
+              // Use seed data if validation fails
+              setDb(seed());
+              showError('Data validation failed, using default data');
+            }
           } else {
-            console.error('Data repair failed:', validation.errors);
-            // Use seed data if validation fails
-            setDb(seed());
-            showError('Data validation failed, using default data');
-          }
-        } else {
-          // No data found, use seed data
-          console.log('No data found, using seed data');
-          setDb(seed());
-        }
-        setIsLoading(false);
-      }).catch((error) => {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        console.error('Error loading data:', errorMessage);
-        setDb(seed());
-        showError('Error loading data, using default data');
-        setIsLoading(false);
-      });
-    } else {
-      // Try to load from localStorage when not logged in
-      try { 
-        const raw = localStorage.getItem(LS_KEY); 
-        if (raw) {
-          const localData = JSON.parse(raw) as DB;
-          // Validate local data as well
-          const dbService = new DatabaseService('local');
-          let dataToLoad = localData;
-          let validation = dbService.validateData(dataToLoad);
-          
-          // If validation fails, try to repair the data
-          if (!validation.isValid) {
-            console.log('Local data validation failed, attempting to repair:', validation.errors);
-            dataToLoad = repairDataIntegrity(localData);
-            validation = dbService.validateData(dataToLoad);
-          }
-          
-          if (validation.isValid) {
-            setDb(dataToLoad);
-          } else {
-            console.warn('Data repair failed, using seed data:', validation.errors);
+            // No data found, use seed data
+            console.log('No data found, using seed data');
             setDb(seed());
           }
-        } else {
+          setIsLoading(false);
+        }).catch((error) => {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          console.error('Error loading data:', errorMessage);
           setDb(seed());
-        }
-      } catch {
+          showError('Error loading data, using default data');
+          setIsLoading(false);
+        });
+      } else if (!user) {
+        // Not logged in, use seed data
         setDb(seed());
+        setIsLoading(false);
+      } else {
+        // User exists but dbService not ready yet — proceed with seed temporarily to avoid blocking
+        setDb(seed());
+        setIsLoading(false);
+        showWarning('Connecting to database. Showing local data temporarily.');
       }
-      setIsLoading(false);
     }
-  }, [currentUser]);
+  }, [user, dbService, loading, isCashier]);
+
+  // Set default tab for cashiers after authentication
+  useEffect(() => {
+    if (!loading && user && isCashier()) {
+      setTab('sales');
+    }
+  }, [loading, user, isCashier]);
 
   // Data repair function to fix referential integrity issues
   const repairDataIntegrity = (data: DB): DB => {
@@ -353,11 +339,10 @@ export default function App() {
     return repairedData;
   };
 
-  // Save data to Firebase when it changes
+  // Save data to Supabase when it changes
   useEffect(() => {
-    if (!isLoading) {
-      if (currentUser) {
-        const dbService = new DatabaseService(currentUser.id);
+    if (!isLoading && !loading) {
+      if (user && dbService) {
         const saveAllData = async () => {
           try {
             // First try to validate the data
@@ -377,7 +362,7 @@ export default function App() {
             }
             
             if (validation.isValid) {
-              await dbService.saveData('complete_db', dataToSave);
+              await dbService.saveData(dataToSave);
               console.log('Data saved successfully with validation');
             } else {
               console.error('Data validation failed even after repair:', validation.errors);
@@ -390,37 +375,9 @@ export default function App() {
           }
         };
         saveAllData();
-      } else {
-        // Fallback to localStorage when not logged in
-        try {
-          const dbService = new DatabaseService('local');
-          let dataToSave = db;
-          let validation = dbService.validateData(dataToSave);
-          
-          // If validation fails, try to repair the data
-          if (!validation.isValid) {
-            console.log('Local data validation failed, attempting to repair:', validation.errors);
-            dataToSave = repairDataIntegrity(db);
-            validation = dbService.validateData(dataToSave);
-            
-            // Update the state with repaired data if repair was successful
-            if (validation.isValid && dataToSave !== db) {
-              setDb(dataToSave);
-            }
-          }
-          
-          if (validation.isValid) {
-            localStorage.setItem(LS_KEY, JSON.stringify(dataToSave));
-          } else {
-            console.warn('Local data validation failed even after repair, not saving to localStorage');
-          }
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          console.error('Error validating local data:', errorMessage);
-        }
       }
     }
-  }, [db, currentUser, isLoading]);
+  }, [db, user, dbService, isLoading, loading]);
 
   const itemBySku = useMemo(() => Object.fromEntries(db.items.map(i => [i.sku, i] as const)), [db.items]);
   const salesEnriched = useMemo(() => db.sales.map(s => {
@@ -526,24 +483,47 @@ export default function App() {
     return { totalInvested, totalSales, totalCogs, totalProfit, totalDiscount };
   }, [db.investTxns, salesEnriched]);
 
+  // Top-level auth gating to avoid nested spinners
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <div className="text-xl font-semibold text-gray-700">Loading...</div>
+          <div className="text-sm text-gray-500 mt-2">Checking authentication status</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || !userProfile) {
+    return <Login onLogin={() => {}} />;
+  }
+
+  if (userProfile.status !== 'active') {
+    return (
+      <div className="p-4 text-center">
+        <h2 className="text-xl font-semibold mb-2 text-red-600">Account Inactive</h2>
+        <p className="text-gray-600">Your account is currently {userProfile.status}. Please contact an administrator.</p>
+      </div>
+    );
+  }
+
   // If data is loading, show loading screen
   if (isLoading) {
     return (
-      <ProtectedRoute>
-        <div className="min-h-screen flex items-center justify-center bg-gray-50">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-            <div className="text-xl font-semibold text-gray-700">Loading your data...</div>
-            <div className="text-sm text-gray-500 mt-2">Please wait while we fetch your information</div>
-          </div>
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <div className="text-xl font-semibold text-gray-700">Loading your data...</div>
+          <div className="text-sm text-gray-500 mt-2">Please wait while we fetch your information</div>
         </div>
-      </ProtectedRoute>
+      </div>
     );
   }
 
   return (
-    <ProtectedRoute>
-      <div className="container mx-auto p-4 max-w-6xl print:p-0">
+    <div className="container mx-auto p-4 max-w-6xl print:p-0">
       {error && (
         <Notification
           notification={error}
@@ -554,7 +534,14 @@ export default function App() {
       <header className="flex justify-between items-center mb-6 print:hidden">
         <h1 className="text-2xl font-bold">{db.settings.businessName || "Simple POS"}</h1>
         <div className="flex items-center gap-2">
-          <div className="text-sm text-gray-600">{currentUser?.email || 'Not logged in'}</div>
+          <div className="text-sm text-gray-600">
+            {user?.email || 'Not logged in'}
+            {userProfile && (
+              <span className="ml-2 px-2 py-1 text-xs bg-blue-100 text-blue-800 rounded-full">
+                {userProfile.role}
+              </span>
+            )}
+          </div>
           
           {/* Export Button */}
           <button 
@@ -577,7 +564,7 @@ export default function App() {
           </label>
           
           <button 
-            onClick={() => logout()} 
+            onClick={() => signOut()} 
             className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900"
           >
             <LogOut className="h-4 w-4" /> Logout
@@ -586,13 +573,30 @@ export default function App() {
       </header>
 
       <nav className="flex border-b mb-6 print:hidden">
-        <button onClick={()=>setTab("summary")} className={`px-4 py-2 ${tab=="summary"?"border-b-2 border-blue-500":""}`.trim()}>Summary</button>
-        <button onClick={()=>setTab("partners")} className={`px-4 py-2 ${tab=="partners"?"border-b-2 border-blue-500":""}`.trim()}>Partners</button>
-        <button onClick={()=>setTab("invest")} className={`px-4 py-2 ${tab=="invest"?"border-b-2 border-blue-500":""}`.trim()}>Investments</button>
-        <button onClick={()=>setTab("items")} className={`px-4 py-2 ${tab=="items"?"border-b-2 border-blue-500":""}`.trim()}>Items</button>
-        <button onClick={()=>setTab("sales")} className={`px-4 py-2 ${tab=="sales"?"border-b-2 border-blue-500":""}`.trim()}>Sales</button>
-        <button onClick={()=>setTab("invoice")} className={`px-4 py-2 ${tab=="invoice"?"border-b-2 border-blue-500":""}`.trim()}>Invoice</button>
-        <button onClick={()=>setTab("settings")} className={`px-4 py-2 ${tab=="settings"?"border-b-2 border-blue-500":""}`.trim()}><Settings className="h-4 w-4 inline mr-1"/>Settings</button>
+        {!isCashier() && (
+          <button onClick={()=>setTab("summary")} className={`px-4 py-2 ${tab=="summary"?"border-b-2 border-blue-500":""}`.trim()}>Summary</button>
+        )}
+        {canAccessModule('partners') && (
+          <button onClick={()=>setTab("partners")} className={`px-4 py-2 ${tab=="partners"?"border-b-2 border-blue-500":""}`.trim()}>Partners</button>
+        )}
+        {canAccessModule('investments') && (
+          <button onClick={()=>setTab("invest")} className={`px-4 py-2 ${tab=="invest"?"border-b-2 border-blue-500":""}`.trim()}>Investments</button>
+        )}
+        {canAccessModule('inventory') && (
+          <button onClick={()=>setTab("items")} className={`px-4 py-2 ${tab=="items"?"border-b-2 border-blue-500":""}`.trim()}>Items</button>
+        )}
+        {canAccessModule('sales') && (
+          <button onClick={()=>setTab("sales")} className={`px-4 py-2 ${tab=="sales"?"border-b-2 border-blue-500":""}`.trim()}>Sales</button>
+        )}
+        {canAccessModule('invoice') && (
+          <button onClick={()=>setTab("invoice")} className={`px-4 py-2 ${tab=="invoice"?"border-b-2 border-blue-500":""}`.trim()}>Invoice</button>
+        )}
+        {canAccessModule('settings') && (
+          <button onClick={()=>setTab("settings")} className={`px-4 py-2 ${tab=="settings"?"border-b-2 border-blue-500":""}`.trim()}><Settings className="h-4 w-4 inline mr-1"/>Settings</button>
+        )}
+        {isAdmin() && (
+          <button onClick={()=>setTab("users")} className={`px-4 py-2 ${tab=="users"?"border-b-2 border-blue-500":""}`.trim()}><Users className="h-4 w-4 inline mr-1"/>Users</button>
+        )}
       </nav>
 
       {tab === "summary" && (
@@ -777,7 +781,7 @@ export default function App() {
                       <td className="px-4 py-3">
                         <button
                           onClick={() => {
-                            setSelectedSale(sale);
+                            setSelectedSaleId(sale.id);
                             setTab('invoice');
                           }}
                           className="text-blue-600 hover:text-blue-800 font-medium text-sm underline cursor-pointer transition-colors"
@@ -787,7 +791,7 @@ export default function App() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="text-sm text-gray-900">
-                          {sale.customer || sale.customerName || 'Walk-in Customer'}
+                          {sale.customer || 'Walk-in Customer'}
                         </div>
                         {sale.customerPhone && (
                           <div className="text-xs text-gray-500">{sale.customerPhone}</div>
@@ -800,9 +804,7 @@ export default function App() {
                         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
                           sale.status === 'Paid' 
                             ? 'bg-green-100 text-green-800' 
-                            : sale.status === 'Pending'
-                            ? 'bg-yellow-100 text-yellow-800'
-                            : sale.status === 'Cancelled'
+                            : sale.status === 'Unpaid'
                             ? 'bg-red-100 text-red-800'
                             : 'bg-gray-100 text-gray-800'
                         }`}>
@@ -1897,9 +1899,9 @@ export default function App() {
                          <div className="text-sm text-gray-600 space-y-1">
                            {db.settings.businessName && <p className="font-medium">{db.settings.businessName}</p>}
                            {db.settings.businessAddress && <p>{db.settings.businessAddress}</p>}
-                           {db.settings.businessPhone && <p>📞 {db.settings.businessPhone}</p>}
-                           {db.settings.businessEmail && <p>✉️ {db.settings.businessEmail}</p>}
-                           {db.settings.businessWebsite && <p>🌐 {db.settings.businessWebsite}</p>}
+                           {db.settings.phone && <p>📞 {db.settings.phone}</p>}
+                           {db.settings.email && <p>✉️ {db.settings.email}</p>}
+                            {db.settings.website && <p>🌐 {db.settings.website}</p>}
                          </div>
                        </div>
                        
@@ -1926,7 +1928,7 @@ export default function App() {
                          {/* Invoice Generation Info */}
                          <div className="text-xs text-gray-400 mt-4">
                            <p>Generated on {new Date().toLocaleDateString()}</p>
-                           <p>Invoice #{selectedSale.invoiceNumber}</p>
+                           <p>Invoice #{selectedSale.invoice}</p>
                          </div>
                        </div>
                      </div>
@@ -1949,6 +1951,10 @@ export default function App() {
             showSuccess('Settings updated successfully');
           }}
         />
+      )}
+      
+      {tab === "users" && isAdmin() && (
+        <UserManagement />
       )}
       
       {/* Modal Components */}
@@ -1974,14 +1980,14 @@ export default function App() {
        <AddSaleModal
           isOpen={showAddSaleModal}
           onClose={() => setShowAddSaleModal(false)}
-          onAdd={(saleData) => {
+          onAdd={async (saleData) => {
             try {
               // Generate a unique invoice number
               const invoiceNumber = `INV-${Date.now()}`;
               const saleDate = new Date().toISOString().split('T')[0];
               
               // Create sale records for each line item
-              const newSales = [];
+              const newSales: any[] = [];
               let allStockReduced = true;
               
               // First, check if all items have sufficient stock
@@ -2032,7 +2038,7 @@ export default function App() {
               // Update database with new sales and reduced inventory
               setDb(d => {
                 const updatedItems = d.items.map(item => {
-                  const lineForItem = saleData.lines.find(line => line.sku === item.sku);
+                  const lineForItem = saleData.lines.find((line: any) => line.sku === item.sku);
                   if (lineForItem) {
                     const newQty = item.qtyOnHand - lineForItem.qty;
                     const lowStockThreshold = d.settings.lowStockThreshold || 10;
@@ -2083,7 +2089,6 @@ export default function App() {
           partners={db.partners}
         />
       </div>
-    </ProtectedRoute>
   );
 }
  

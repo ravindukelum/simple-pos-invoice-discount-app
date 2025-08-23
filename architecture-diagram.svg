@@ -1,0 +1,151 @@
+<svg width="800" height="600" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <style>
+      .title { font-family: Arial, sans-serif; font-size: 18px; font-weight: bold; fill: #2c3e50; }
+      .layer-title { font-family: Arial, sans-serif; font-size: 14px; font-weight: bold; fill: #34495e; }
+      .component-title { font-family: Arial, sans-serif; font-size: 12px; font-weight: bold; fill: #2c3e50; }
+      .component-text { font-family: Arial, sans-serif; font-size: 10px; fill: #7f8c8d; }
+      .layer-bg { fill: #ecf0f1; stroke: #bdc3c7; stroke-width: 2; }
+      .component-bg { fill: #ffffff; stroke: #3498db; stroke-width: 1.5; }
+      .service-bg { fill: #e8f5e8; stroke: #27ae60; stroke-width: 1.5; }
+      .data-bg { fill: #fef9e7; stroke: #f39c12; stroke-width: 1.5; }
+      .arrow { stroke: #34495e; stroke-width: 2; fill: none; marker-end: url(#arrowhead); }
+    </style>
+    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+      <polygon points="0 0, 10 3.5, 0 7" fill="#34495e" />
+    </marker>
+  </defs>
+  
+  <!-- Title -->
+  <text x="400" y="25" text-anchor="middle" class="title">Simple POS Application - System Architecture</text>
+  
+  <!-- Client Layer -->
+  <rect x="50" y="50" width="700" height="150" class="layer-bg" rx="5"/>
+  <text x="60" y="70" class="layer-title">CLIENT LAYER - React Frontend (TypeScript)</text>
+  
+  <!-- App.tsx Component -->
+  <rect x="70" y="80" width="150" height="110" class="component-bg" rx="3"/>
+  <text x="145" y="100" text-anchor="middle" class="component-title">App.tsx</text>
+  <text x="80" y="115" class="component-text">• Main UI Controller</text>
+  <text x="80" y="130" class="component-text">• State Management</text>
+  <text x="80" y="145" class="component-text">• Tab Navigation</text>
+  <text x="80" y="160" class="component-text">• Modal Orchestration</text>
+  <text x="80" y="175" class="component-text">• Error Integration</text>
+  
+  <!-- Components -->
+  <rect x="240" y="80" width="150" height="110" class="component-bg" rx="3"/>
+  <text x="315" y="100" text-anchor="middle" class="component-title">UI Components</text>
+  <text x="250" y="115" class="component-text">• AddSaleModal</text>
+  <text x="250" y="130" class="component-text">• AddItemModal</text>
+  <text x="250" y="145" class="component-text">• BusinessSettings</text>
+  <text x="250" y="160" class="component-text">• InventoryAlert</text>
+  <text x="250" y="175" class="component-text">• Notification</text>
+  
+  <!-- Hooks -->
+  <rect x="410" y="80" width="150" height="110" class="component-bg" rx="3"/>
+  <text x="485" y="100" text-anchor="middle" class="component-title">Custom Hooks</text>
+  <text x="420" y="115" class="component-text">• useInventoryManager</text>
+  <text x="420" y="130" class="component-text">• useErrorHandler</text>
+  <text x="420" y="145" class="component-text">• State Management</text>
+  <text x="420" y="160" class="component-text">• Business Logic</text>
+  <text x="420" y="175" class="component-text">• Validation</text>
+  
+  <!-- Utils -->
+  <rect x="580" y="80" width="150" height="110" class="component-bg" rx="3"/>
+  <text x="655" y="100" text-anchor="middle" class="component-title">Utilities</text>
+  <text x="590" y="115" class="component-text">• migrationManager</text>
+  <text x="590" y="130" class="component-text">• schemaValidator</text>
+  <text x="590" y="145" class="component-text">• sessionManager</text>
+  <text x="590" y="160" class="component-text">• currencyFormatter</text>
+  <text x="590" y="175" class="component-text">• validation</text>
+  
+  <!-- Service Layer -->
+  <rect x="50" y="220" width="700" height="150" class="layer-bg" rx="5"/>
+  <text x="60" y="240" class="layer-title">SERVICE LAYER - Business Logic & Data Management</text>
+  
+  <!-- AuthContext -->
+  <rect x="70" y="250" width="200" height="110" class="service-bg" rx="3"/>
+  <text x="170" y="270" text-anchor="middle" class="component-title">AuthContext</text>
+  <text x="80" y="285" class="component-text">• User Authentication</text>
+  <text x="80" y="300" class="component-text">• Session Management</text>
+  <text x="80" y="315" class="component-text">• Login/Logout</text>
+  <text x="80" y="330" class="component-text">• JWT Token Handling</text>
+  <text x="80" y="345" class="component-text">• Protected Routes</text>
+  
+  <!-- DatabaseService -->
+  <rect x="300" y="250" width="200" height="110" class="service-bg" rx="3"/>
+  <text x="400" y="270" text-anchor="middle" class="component-title">DatabaseService</text>
+  <text x="310" y="285" class="component-text">• CRUD Operations</text>
+  <text x="310" y="300" class="component-text">• Data Validation</text>
+  <text x="310" y="315" class="component-text">• Schema Migration</text>
+  <text x="310" y="330" class="component-text">• Backup Management</text>
+  <text x="310" y="345" class="component-text">• Error Handling</text>
+  
+  <!-- Supabase Client -->
+  <rect x="530" y="250" width="200" height="110" class="service-bg" rx="3"/>
+  <text x="630" y="270" text-anchor="middle" class="component-title">Supabase Client</text>
+  <text x="540" y="285" class="component-text">• API Communication</text>
+  <text x="540" y="300" class="component-text">• Real-time Updates</text>
+  <text x="540" y="315" class="component-text">• Authentication</text>
+  <text x="540" y="330" class="component-text">• Database Queries</text>
+  <text x="540" y="345" class="component-text">• File Storage</text>
+  
+  <!-- Data Layer -->
+  <rect x="50" y="390" width="700" height="150" class="layer-bg" rx="5"/>
+  <text x="60" y="410" class="layer-title">DATA LAYER - Supabase Backend (PostgreSQL)</text>
+  
+  <!-- PostgreSQL -->
+  <rect x="70" y="420" width="200" height="110" class="data-bg" rx="3"/>
+  <text x="170" y="440" text-anchor="middle" class="component-title">PostgreSQL Database</text>
+  <text x="80" y="455" class="component-text">• complete_db (JSONB)</text>
+  <text x="80" y="470" class="component-text">• partners</text>
+  <text x="80" y="485" class="component-text">• items</text>
+  <text x="80" y="500" class="component-text">• sales</text>
+  <text x="80" y="515" class="component-text">• Row Level Security</text>
+  
+  <!-- Auth System -->
+  <rect x="300" y="420" width="200" height="110" class="data-bg" rx="3"/>
+  <text x="400" y="440" text-anchor="middle" class="component-title">Authentication</text>
+  <text x="310" y="455" class="component-text">• JWT Tokens</text>
+  <text x="310" y="470" class="component-text">• User Management</text>
+  <text x="310" y="485" class="component-text">• Session Handling</text>
+  <text x="310" y="500" class="component-text">• Password Security</text>
+  <text x="310" y="515" class="component-text">• Email Verification</text>
+  
+  <!-- Real-time -->
+  <rect x="530" y="420" width="200" height="110" class="data-bg" rx="3"/>
+  <text x="630" y="440" text-anchor="middle" class="component-title">Real-time Features</text>
+  <text x="540" y="455" class="component-text">• Live Data Sync</text>
+  <text x="540" y="470" class="component-text">• Instant Updates</text>
+  <text x="540" y="485" class="component-text">• WebSocket Connection</text>
+  <text x="540" y="500" class="component-text">• Event Broadcasting</text>
+  <text x="540" y="515" class="component-text">• Conflict Resolution</text>
+  
+  <!-- Arrows -->
+  <!-- Client to Service -->
+  <line x1="400" y1="200" x2="400" y2="220" class="arrow"/>
+  
+  <!-- Service to Data -->
+  <line x1="400" y1="370" x2="400" y2="390" class="arrow"/>
+  
+  <!-- Horizontal connections in Service Layer -->
+  <line x1="270" y1="305" x2="300" y2="305" class="arrow"/>
+  <line x1="500" y1="305" x2="530" y2="305" class="arrow"/>
+  
+  <!-- Data flow indicators -->
+  <text x="410" y="215" class="component-text">Data Flow</text>
+  <text x="410" y="385" class="component-text">API Calls</text>
+  
+  <!-- Legend -->
+  <rect x="580" y="560" width="15" height="15" class="component-bg"/>
+  <text x="600" y="572" class="component-text">Frontend Components</text>
+  
+  <rect x="580" y="580" width="15" height="15" class="service-bg"/>
+  <text x="600" y="592" class="component-text">Service Layer</text>
+  
+  <rect x="450" y="560" width="15" height="15" class="data-bg"/>
+  <text x="470" y="572" class="component-text">Data Layer</text>
+  
+  <line x1="450" y1="585" x2="465" y2="585" class="arrow"/>
+  <text x="470" y="592" class="component-text">Data Flow</text>
+</svg>

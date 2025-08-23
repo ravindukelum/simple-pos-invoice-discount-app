@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-export default defineConfig({
+// Use root base in dev for proper module resolution, and repository base for build/preview (e.g., GitHub Pages)
+export default defineConfig(({ command }) => ({
   plugins: [react()],
-  base: '/simple-pos-invoice-discount-app/',
-})
+  base: command === 'serve' ? '/' : '/simple-pos-invoice-discount-app/',
+}))

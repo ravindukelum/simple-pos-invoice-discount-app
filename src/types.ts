@@ -55,6 +55,60 @@ export type BusinessSettings = {
   upiId?: string;
 };
 
+// Report data types
+export type ReportItem = {
+  name: string;
+  qty: number;
+  unitPrice: number;
+};
+
+export type InvoiceReport = {
+  invoice: string;
+  date: string;
+  customer: string;
+  items: ReportItem[];
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+};
+
+export type GroupedSales = {
+  [invoice: string]: InvoiceReport;
+};
+
+// User management types
+export type UserRole = 'admin' | 'manager' | 'cashier' | 'viewer';
+export type UserStatus = 'active' | 'inactive' | 'suspended';
+
+// Supabase User type (simplified)
+export interface SupabaseUser {
+  id: string;
+  email?: string;
+  user_metadata?: {
+    full_name?: string;
+    [key: string]: any;
+  };
+  [key: string]: any;
+}
+
+// Migration types
+export interface MigrationData extends DB {
+  _schemaVersion?: number;
+}
+
+export interface BackupData {
+  timestamp: string;
+  schemaVersion: number;
+  data: MigrationData;
+}
+
+export interface BackupInfo {
+  key: string;
+  timestamp: string;
+  schemaVersion: number;
+}
+
 export type DB = {
   partners: Partner[];
   investTxns: InvestTxn[];

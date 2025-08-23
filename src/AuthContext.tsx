@@ -7,7 +7,6 @@ type AuthContextType = {
   currentUser: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (email: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
 };
 
@@ -82,12 +81,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return data.user;
   };
 
-  const register = async (email: string, password: string) => {
-    const { data, error } = await supabase.auth.signUp({ email, password });
-    if (error) throw error;
-    if (!data.user) throw new Error('Registration failed - no user returned');
-    return data.user;
-  };
+
 
   const logout = async () => {
     try {
@@ -107,7 +101,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     currentUser,
     loading,
     login,
-    register,
     logout
   };
 

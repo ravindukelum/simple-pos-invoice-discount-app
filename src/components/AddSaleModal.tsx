@@ -14,7 +14,7 @@ interface LineForm {
 interface AddSaleModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAdd: (sale: any) => void;
+  onAdd: (sale: any) => Promise<{ invoiceNumber?: string } | void>;
   items: Item[];
   existingSales: any[];
 }
@@ -367,7 +367,7 @@ const AddSaleModal: React.FC<AddSaleModalProps> = ({ isOpen, onClose, onAdd, ite
   const invoiceTotal = Math.max(0, invoiceSubtotal - invoiceDiscount + invoiceShipping);
 
   return (
-    <Modal isOpen={isOpen} onClose={handleClose} title="Add New Sale (Multiple Items)" size="4xl">
+    <Modal isOpen={isOpen} onClose={handleClose} title="Add New Sale (Multiple Items)" size="2xl">
       {/* Success Notification */}
       {lastInvoiceNumber && (
         <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-lg">

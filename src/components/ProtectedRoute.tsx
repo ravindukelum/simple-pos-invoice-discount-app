@@ -1,5 +1,5 @@
 import React from 'react';
-import { useAuth } from '../AuthContext';
+import { useAuth } from '../middleware/AuthGuard';
 import Login from '../Login';
 
 interface ProtectedRouteProps {
@@ -11,7 +11,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   children, 
   fallback 
 }) => {
-  const { currentUser, loading } = useAuth();
+  const { user, loading } = useAuth();
 
   // Show loading spinner while checking authentication
   if (loading) {
@@ -27,7 +27,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   // If user is not authenticated, show login or fallback
-  if (!currentUser) {
+  if (!user) {
     return fallback || <Login onLogin={() => {}} />;
   }
 

@@ -1,0 +1,181 @@
+<svg width="900" height="700" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <style>
+      .title { font-family: Arial, sans-serif; font-size: 18px; font-weight: bold; fill: #2c3e50; }
+      .component-title { font-family: Arial, sans-serif; font-size: 12px; font-weight: bold; fill: #2c3e50; }
+      .component-text { font-family: Arial, sans-serif; font-size: 10px; fill: #7f8c8d; }
+      .flow-text { font-family: Arial, sans-serif; font-size: 9px; fill: #e74c3c; font-weight: bold; }
+      .main-component { fill: #3498db; stroke: #2980b9; stroke-width: 2; }
+      .auth-component { fill: #e74c3c; stroke: #c0392b; stroke-width: 2; }
+      .service-component { fill: #27ae60; stroke: #229954; stroke-width: 2; }
+      .ui-component { fill: #f39c12; stroke: #e67e22; stroke-width: 2; }
+      .hook-component { fill: #9b59b6; stroke: #8e44ad; stroke-width: 2; }
+      .data-component { fill: #34495e; stroke: #2c3e50; stroke-width: 2; }
+      .arrow { stroke: #34495e; stroke-width: 1.5; fill: none; marker-end: url(#arrowhead); }
+      .bidirectional { stroke: #e74c3c; stroke-width: 2; fill: none; marker-end: url(#arrowhead); marker-start: url(#arrowhead); }
+    </style>
+    <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#34495e" />
+    </marker>
+  </defs>
+  
+  <!-- Title -->
+  <text x="450" y="25" text-anchor="middle" class="title">Component Interaction & Data Flow Diagram</text>
+  
+  <!-- Main App Component (Center) -->
+  <rect x="350" y="150" width="200" height="100" class="main-component" rx="5"/>
+  <text x="450" y="175" text-anchor="middle" class="component-title">App.tsx</text>
+  <text x="360" y="190" class="component-text">• Global State (DB)</text>
+  <text x="360" y="205" class="component-text">• Tab Navigation</text>
+  <text x="360" y="220" class="component-text">• Modal Management</text>
+  <text x="360" y="235" class="component-text">• Error Integration</text>
+  
+  <!-- AuthContext (Top Left) -->
+  <rect x="50" y="50" width="180" height="80" class="auth-component" rx="5"/>
+  <text x="140" y="75" text-anchor="middle" class="component-title">AuthContext</text>
+  <text x="60" y="90" class="component-text">• User State</text>
+  <text x="60" y="105" class="component-text">• Login/Logout</text>
+  <text x="60" y="120" class="component-text">• Session Management</text>
+  
+  <!-- DatabaseService (Top Right) -->
+  <rect x="670" y="50" width="180" height="80" class="service-component" rx="5"/>
+  <text x="760" y="75" text-anchor="middle" class="component-title">DatabaseService</text>
+  <text x="680" y="90" class="component-text">• CRUD Operations</text>
+  <text x="680" y="105" class="component-text">• Data Validation</text>
+  <text x="680" y="120" class="component-text">• Migration</text>
+  
+  <!-- UI Components (Left) -->
+  <rect x="50" y="200" width="180" height="120" class="ui-component" rx="5"/>
+  <text x="140" y="225" text-anchor="middle" class="component-title">UI Components</text>
+  <text x="60" y="240" class="component-text">• AddSaleModal</text>
+  <text x="60" y="255" class="component-text">• AddItemModal</text>
+  <text x="60" y="270" class="component-text">• BusinessSettings</text>
+  <text x="60" y="285" class="component-text">• InventoryAlert</text>
+  <text x="60" y="300" class="component-text">• Notification</text>
+  
+  <!-- Custom Hooks (Right) -->
+  <rect x="670" y="200" width="180" height="120" class="hook-component" rx="5"/>
+  <text x="760" y="225" text-anchor="middle" class="component-title">Custom Hooks</text>
+  <text x="680" y="240" class="component-text">• useInventoryManager</text>
+  <text x="680" y="255" class="component-text">• useErrorHandler</text>
+  <text x="680" y="270" class="component-text">• Business Logic</text>
+  <text x="680" y="285" class="component-text">• State Management</text>
+  <text x="680" y="300" class="component-text">• Validation</text>
+  
+  <!-- Supabase Client (Bottom Center) -->
+  <rect x="350" y="350" width="200" height="80" class="service-component" rx="5"/>
+  <text x="450" y="375" text-anchor="middle" class="component-title">Supabase Client</text>
+  <text x="360" y="390" class="component-text">• API Communication</text>
+  <text x="360" y="405" class="component-text">• Real-time Updates</text>
+  <text x="360" y="420" class="component-text">• Authentication</text>
+  
+  <!-- Database (Bottom) -->
+  <rect x="300" y="500" width="300" height="100" class="data-component" rx="5"/>
+  <text x="450" y="525" text-anchor="middle" class="component-title">PostgreSQL Database</text>
+  <text x="310" y="540" class="component-text">• complete_db (JSONB)</text>
+  <text x="310" y="555" class="component-text">• partners, items, sales</text>
+  <text x="310" y="570" class="component-text">• Row Level Security</text>
+  <text x="310" y="585" class="component-text">• User Data Isolation</text>
+  
+  <!-- Utils (Bottom Left) -->
+  <rect x="50" y="400" width="180" height="100" class="hook-component" rx="5"/>
+  <text x="140" y="425" text-anchor="middle" class="component-title">Utility Modules</text>
+  <text x="60" y="440" class="component-text">• migrationManager</text>
+  <text x="60" y="455" class="component-text">• schemaValidator</text>
+  <text x="60" y="470" class="component-text">• sessionManager</text>
+  <text x="60" y="485" class="component-text">• validation</text>
+  
+  <!-- Protected Routes (Bottom Right) -->
+  <rect x="670" y="400" width="180" height="100" class="auth-component" rx="5"/>
+  <text x="760" y="425" text-anchor="middle" class="component-title">Protected Routes</text>
+  <text x="680" y="440" class="component-text">• Route Guards</text>
+  <text x="680" y="455" class="component-text">• Auth Checks</text>
+  <text x="680" y="470" class="component-text">• Redirects</text>
+  <text x="680" y="485" class="component-text">• Access Control</text>
+  
+  <!-- Arrows and Data Flow -->
+  
+  <!-- AuthContext to App -->
+  <line x1="230" y1="130" x2="350" y2="180" class="bidirectional"/>
+  <text x="280" y="150" class="flow-text">Auth State</text>
+  
+  <!-- App to DatabaseService -->
+  <line x1="550" y1="180" x2="670" y2="130" class="bidirectional"/>
+  <text x="600" y="150" class="flow-text">Data Ops</text>
+  
+  <!-- UI Components to App -->
+  <line x1="230" y1="260" x2="350" y2="220" class="bidirectional"/>
+  <text x="280" y="240" class="flow-text">Events/Props</text>
+  
+  <!-- App to Custom Hooks -->
+  <line x1="550" y1="220" x2="670" y2="260" class="bidirectional"/>
+  <text x="600" y="240" class="flow-text">State/Logic</text>
+  
+  <!-- App to Supabase Client -->
+  <line x1="450" y1="250" x2="450" y2="350" class="arrow"/>
+  <text x="460" y="300" class="flow-text">API Calls</text>
+  
+  <!-- DatabaseService to Supabase Client -->
+  <line x1="670" y1="130" x2="550" y2="350" class="arrow"/>
+  <text x="600" y="240" class="flow-text">DB Queries</text>
+  
+  <!-- Supabase Client to Database -->
+  <line x1="450" y1="430" x2="450" y2="500" class="arrow"/>
+  <text x="460" y="465" class="flow-text">SQL/JSONB</text>
+  
+  <!-- Utils to DatabaseService -->
+  <line x1="230" y1="450" x2="670" y2="130" class="arrow"/>
+  <text x="400" y="280" class="flow-text">Validation/Migration</text>
+  
+  <!-- AuthContext to Supabase Client -->
+  <line x1="230" y1="90" x2="350" y2="350" class="arrow"/>
+  <text x="280" y="220" class="flow-text">Auth Requests</text>
+  
+  <!-- Protected Routes to AuthContext -->
+  <line x1="670" y1="450" x2="230" y2="90" class="arrow"/>
+  <text x="450" y="270" class="flow-text">Auth Checks</text>
+  
+  <!-- Custom Hooks to Utils -->
+  <line x1="670" y1="320" x2="230" y2="450" class="arrow"/>
+  <text x="450" y="385" class="flow-text">Utility Functions</text>
+  
+  <!-- Data Flow Sequence Numbers -->
+  <circle cx="140" cy="140" r="12" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+  <text x="140" y="145" text-anchor="middle" class="component-title" fill="white">1</text>
+  
+  <circle cx="450" cy="200" r="12" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+  <text x="450" y="205" text-anchor="middle" class="component-title" fill="white">2</text>
+  
+  <circle cx="760" cy="90" r="12" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+  <text x="760" y="95" text-anchor="middle" class="component-title" fill="white">3</text>
+  
+  <circle cx="450" cy="390" r="12" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+  <text x="450" y="395" text-anchor="middle" class="component-title" fill="white">4</text>
+  
+  <circle cx="450" cy="550" r="12" fill="#e74c3c" stroke="#c0392b" stroke-width="2"/>
+  <text x="450" y="555" text-anchor="middle" class="component-title" fill="white">5</text>
+  
+  <!-- Legend -->
+  <rect x="50" y="620" width="800" height="60" fill="#ecf0f1" stroke="#bdc3c7" stroke-width="1" rx="3"/>
+  <text x="60" y="640" class="component-title">Data Flow Sequence:</text>
+  <text x="60" y="655" class="component-text">1. User Authentication → 2. UI Interaction → 3. Business Logic → 4. API Communication → 5. Database Storage</text>
+  
+  <text x="60" y="670" class="component-title">Component Types:</text>
+  <rect x="200" y="660" width="15" height="10" class="main-component"/>
+  <text x="220" y="669" class="component-text">Main</text>
+  
+  <rect x="260" y="660" width="15" height="10" class="auth-component"/>
+  <text x="280" y="669" class="component-text">Auth</text>
+  
+  <rect x="320" y="660" width="15" height="10" class="service-component"/>
+  <text x="340" y="669" class="component-text">Service</text>
+  
+  <rect x="380" y="660" width="15" height="10" class="ui-component"/>
+  <text x="400" y="669" class="component-text">UI</text>
+  
+  <rect x="430" y="660" width="15" height="10" class="hook-component"/>
+  <text x="450" y="669" class="component-text">Hook/Utils</text>
+  
+  <rect x="520" y="660" width="15" height="10" class="data-component"/>
+  <text x="540" y="669" class="component-text">Data</text>
+</svg>

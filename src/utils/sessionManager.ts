@@ -1,4 +1,5 @@
 import { supabase } from '../supabase';
+import type { Session, User } from '@supabase/supabase-js';
 
 export class SessionManager {
   private static readonly SESSION_KEY = 'pos_session';
@@ -54,7 +55,7 @@ export class SessionManager {
   /**
    * Save session data to localStorage for persistence
    */
-  private static saveSessionToStorage(session: any): void {
+  private static saveSessionToStorage(session: Session): void {
     try {
       const sessionData = {
         access_token: session.access_token,
@@ -71,7 +72,7 @@ export class SessionManager {
   /**
    * Get session data from localStorage
    */
-  static getSessionFromStorage(): any | null {
+  static getSessionFromStorage(): { access_token: string; refresh_token: string; expires_at: number; user: User } | null {
     try {
       const sessionData = localStorage.getItem(this.SESSION_KEY);
       return sessionData ? JSON.parse(sessionData) : null;
@@ -109,7 +110,7 @@ export class SessionManager {
   /**
    * Initialize session on app startup
    */
-  static async initializeSession(): Promise<{ user: any | null; isValid: boolean }> {
+  static async initializeSession(): Promise<{ user: User | null; isValid: boolean }> {
     try {
       // First check if we have a valid stored session
       if (this.hasValidStoredSession()) {

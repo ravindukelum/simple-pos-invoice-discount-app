@@ -1,11 +1,11 @@
-import { DB, seed } from '../types';
+import { DB, seed, MigrationData, BackupData, BackupInfo } from '../types';
 import { SchemaValidator, CURRENT_SCHEMA_VERSION, SchemaValidationError } from './schemaValidator';
 
 // Migration interface
 interface Migration {
   version: number;
   description: string;
-  migrate: (data: any) => any;
+  migrate: (data: MigrationData) => MigrationData;
 }
 
 // Migration error class
@@ -23,7 +23,7 @@ export class MigrationManager {
     {
       version: 1,
       description: 'Initial schema with basic validation',
-      migrate: (data: any) => {
+      migrate: (data: MigrationData) => {
         // Ensure all required fields exist
         if (!data) {
           return seed();
@@ -51,55 +51,58 @@ export class MigrationManager {
     {
       version: 2,
       description: 'Add comprehensive business settings fields',
-      migrate: (data: any) => {
+      migrate: (data: MigrationData) => {
         // Ensure settings object exists
         if (!data.settings) {
-          data.settings = {};
+          data.settings = {
+            currency: 'USD' // Required field with default value
+          };
         }
         
         // Add new business settings fields with defaults
+        const settings = data.settings as any;
         const defaultSettings = {
           // Business Information
-          businessName: data.settings.businessName || '',
-          businessAddress: data.settings.businessAddress || '',
-          phone: data.settings.phone || '',
-          email: data.settings.email || '',
-          website: data.settings.website || '',
-          logoUrl: data.settings.logoUrl || '',
+          businessName: settings.businessName || '',
+          businessAddress: settings.businessAddress || '',
+          phone: settings.phone || '',
+          email: settings.email || '',
+          website: settings.website || '',
+          logoUrl: settings.logoUrl || '',
           
           // Tax and Financial Settings
-          taxRate: data.settings.taxRate || 0,
-          taxNumber: data.settings.taxNumber || '',
-          enableTax: data.settings.enableTax || false,
+          taxRate: settings.taxRate || 0,
+          taxNumber: settings.taxNumber || '',
+          enableTax: settings.enableTax || false,
           
           // Currency and Display Settings
-          currency: data.settings.currency || 'Rs',
-          currencySymbol: data.settings.currencySymbol || 'Rs',
-          currencyPosition: data.settings.currencyPosition || 'before',
-          decimalPlaces: data.settings.decimalPlaces || 2,
-          thousandsSeparator: data.settings.thousandsSeparator || ',',
-          decimalSeparator: data.settings.decimalSeparator || '.',
+          currency: settings.currency || 'Rs',
+          currencySymbol: settings.currencySymbol || 'Rs',
+          currencyPosition: settings.currencyPosition || 'before',
+          decimalPlaces: settings.decimalPlaces || 2,
+          thousandsSeparator: settings.thousandsSeparator || ',',
+          decimalSeparator: settings.decimalSeparator || '.',
           
           // Date and Time Settings
-          dateFormat: data.settings.dateFormat || 'DD/MM/YYYY',
-          timeFormat: data.settings.timeFormat || '24h',
-          timezone: data.settings.timezone || 'UTC',
+          dateFormat: settings.dateFormat || 'DD/MM/YYYY',
+          timeFormat: settings.timeFormat || '24h',
+          timezone: settings.timezone || 'UTC',
           
           // Inventory Settings
-          lowStockThreshold: data.settings.lowStockThreshold || 10,
-          enableLowStockAlerts: data.settings.enableLowStockAlerts || true,
-          allowNegativeStock: data.settings.allowNegativeStock || false,
+          lowStockThreshold: settings.lowStockThreshold || 10,
+          enableLowStockAlerts: settings.enableLowStockAlerts || true,
+          allowNegativeStock: settings.allowNegativeStock || false,
           
           // Invoice Settings
-          invoicePrefix: data.settings.invoicePrefix || 'INV',
-          invoiceNumberLength: data.settings.invoiceNumberLength || 6,
-          invoiceNotes: data.settings.invoiceNotes || 'Thank you for your business!',
-          invoiceTerms: data.settings.invoiceTerms || '',
+          invoicePrefix: settings.invoicePrefix || 'INV',
+          invoiceNumberLength: settings.invoiceNumberLength || 6,
+          invoiceNotes: settings.invoiceNotes || 'Thank you for your business!',
+          invoiceTerms: settings.invoiceTerms || '',
           
           // Receipt Settings
-          receiptHeader: data.settings.receiptHeader || '',
-          receiptFooter: data.settings.receiptFooter || '',
-          printReceiptAutomatically: data.settings.printReceiptAutomatically || false
+          receiptHeader: settings.receiptHeader || '',
+          receiptFooter: settings.receiptFooter || '',
+          printReceiptAutomatically: settings.printReceiptAutomatically || false
         };
         
         // Merge with existing settings
@@ -115,7 +118,7 @@ export class MigrationManager {
     {
       version: 3,
       description: 'Add discount type and value fields to sales',
-      migrate: (data: any) => {
+      migrate: (data: MigrationData) => {
         // Ensure sales array exists
         if (!data.sales) {
           data.sales = [];
@@ -155,24 +158,24 @@ export class MigrationManager {
   ];
 
   // Get current schema version from data
-  static getSchemaVersion(data: any): number {
+  static getSchemaVersion(data: MigrationData): number {
     return data?._schemaVersion || 0;
   }
 
   // Check if migration is needed
-  static needsMigration(data: any): boolean {
+  static needsMigration(data: MigrationData): boolean {
     const currentVersion = this.getSchemaVersion(data);
     return currentVersion < CURRENT_SCHEMA_VERSION;
   }
 
   // Get required migrations for data
-  static getRequiredMigrations(data: any): Migration[] {
+  static getRequiredMigrations(data: MigrationData): Migration[] {
     const currentVersion = this.getSchemaVersion(data);
     return this.migrations.filter(migration => migration.version > currentVersion);
   }
 
   // Apply a single migration
-  static applyMigration(data: any, migration: Migration): any {
+  static applyMigration(data: MigrationData, migration: Migration): MigrationData {
     try {
       console.log(`Applying migration v${migration.version}: ${migration.description}`);
       const migratedData = migration.migrate(data);
@@ -192,7 +195,7 @@ export class MigrationManager {
   }
 
   // Apply all required migrations
-  static migrate(data: any): any {
+  static migrate(data: MigrationData): MigrationData {
     if (!this.needsMigration(data)) {
       console.log('No migration needed, data is up to date');
       return data;
@@ -212,7 +215,7 @@ export class MigrationManager {
   }
 
   // Validate and migrate data
-  static validateAndMigrate(data: any): DB {
+  static validateAndMigrate(data: MigrationData): DB {
     try {
       // First, apply any necessary migrations
       const migratedData = this.migrate(data);
@@ -248,7 +251,7 @@ export class MigrationManager {
   }
 
   // Create backup of data before migration
-  static createBackup(data: any, userId: string): void {
+  static createBackup(data: MigrationData, userId: string): void {
     try {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const backupKey = `backup_${userId}_${timestamp}`;
@@ -292,7 +295,7 @@ export class MigrationManager {
   }
 
   // Restore from backup
-  static restoreFromBackup(userId: string, timestamp?: string): any | null {
+  static restoreFromBackup(userId: string, timestamp?: string): MigrationData | null {
     try {
       let backupKey: string;
       
@@ -329,7 +332,7 @@ export class MigrationManager {
   }
 
   // List available backups for a user
-  static listBackups(userId: string): Array<{ key: string; timestamp: string; schemaVersion: number }> {
+  static listBackups(userId: string): BackupInfo[] {
     try {
       const backups = Object.keys(localStorage)
         .filter(key => key.startsWith(`backup_${userId}_`))
@@ -348,7 +351,7 @@ export class MigrationManager {
         .filter(backup => backup !== null)
         .sort((a, b) => b!.timestamp.localeCompare(a!.timestamp));
       
-      return backups as Array<{ key: string; timestamp: string; schemaVersion: number }>;
+      return backups as BackupInfo[];
     } catch (error) {
       console.error('Failed to list backups:', error);
       return [];

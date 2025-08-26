@@ -1,6 +1,6 @@
 # Admin User Setup Guide
 
-After running the `fresh-supabase-setup.sql` script, you need to create the admin user through Supabase Auth to ensure proper password hashing.
+After running the `supabase-setup.sql` script, you need to create the admin user through Supabase Auth to ensure proper password hashing.
 
 ## Method 1: Using Supabase Dashboard (Recommended)
 

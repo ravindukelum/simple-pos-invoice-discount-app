@@ -1,6 +1,6 @@
-# 🚀 Fresh Supabase Project Setup Guide
+# 🚀 Supabase Project Setup Guide
 
-This guide will help you set up a brand new Supabase project for the Simple POS Invoice Discount Application with proper authentication and database tables.
+This guide will help you set up a Supabase project for the Simple POS Invoice Discount Application with proper authentication, database tables, and single-store configuration.
 
 ## 📋 Prerequisites
 
@@ -46,7 +46,7 @@ This guide will help you set up a brand new Supabase project for the Simple POS 
 
 1. In your Supabase dashboard, go to **SQL Editor**
 2. Click **"New query"**
-3. Copy the entire contents of `fresh-supabase-setup.sql`
+3. Copy the entire contents of `supabase-setup.sql`
 4. Paste it into the SQL editor
 5. Click **"Run"** to execute the script
 6. You should see success messages confirming table creation

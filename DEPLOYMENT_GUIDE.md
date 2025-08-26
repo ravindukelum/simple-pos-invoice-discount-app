@@ -93,7 +93,7 @@ VITE_DEBUG_MODE=true
 #### Configure Database
 
 1. Navigate to SQL Editor in Supabase dashboard
-2. Copy contents of `fresh-supabase-setup.sql`
+2. Copy contents of `supabase-setup.sql`
 3. Paste and execute the SQL script
 4. Verify tables are created:
    - `complete_db`

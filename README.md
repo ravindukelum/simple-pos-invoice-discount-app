@@ -95,7 +95,7 @@ VITE_SUPABASE_ANON_KEY=your-anon-key
 ### 4. Supabase Configuration
 
 1. Create a new project at [supabase.com](https://supabase.com)
-2. Copy the contents of `fresh-supabase-setup.sql`
+2. Copy the contents of `supabase-setup.sql`
 3. Paste and execute in the Supabase SQL Editor
 4. Get your project URL and API key from Settings → API
 5. Update your `.env` file with the credentials
@@ -120,7 +120,7 @@ Comprehensive documentation is available in the following files:
 ### 🗄️ Database Documentation
 - **[Database Setup](./DATABASE_SETUP.md)**: Database configuration and setup guide
 - **[Supabase Setup Guide](./SUPABASE_SETUP_GUIDE.md)**: Detailed Supabase project setup
-- **[Database Schema](./fresh-supabase-setup.sql)**: Complete SQL schema definition
+- **[Database Schema](./supabase-setup.sql)**: Complete SQL schema definition
 
 ### 🏗️ Architecture Diagrams
 - **[System Architecture](./architecture-diagram.svg)**: Visual system architecture overview

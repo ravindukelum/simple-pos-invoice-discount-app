@@ -6,9 +6,10 @@ import Notification from './components/Notification';
 
 type LoginProps = {
   onLogin: () => void;
+  onSwitchToSignup: () => void;
 };
 
-const Login: React.FC<LoginProps> = ({ onLogin }) => {
+const Login: React.FC<LoginProps> = ({ onLogin, onSwitchToSignup }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const { login } = useAuth();
@@ -53,6 +54,16 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
           <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">
             Sign in to your account
           </h2>
+          <p className="mt-2 text-center text-sm text-gray-600">
+            Or{' '}
+            <button
+              type="button"
+              onClick={onSwitchToSignup}
+              className="font-medium text-indigo-600 hover:text-indigo-500 cursor-pointer underline"
+            >
+              create a new account
+            </button>
+          </p>
         </div>
         <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
           <div className="rounded-md shadow-sm -space-y-px">

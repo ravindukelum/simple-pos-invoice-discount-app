@@ -141,6 +141,7 @@ const UserManagement: React.FC<UserManagementProps> = ({ onClose }) => {
       }
 
       // Create user directly
+      console.log('Creating user with:', { email: inviteEmail, role: inviteRole, fullName: inviteFullName });
       const success = await dbService.createUser(inviteEmail, invitePassword, inviteRole, inviteFullName);
       
       if (!success) {

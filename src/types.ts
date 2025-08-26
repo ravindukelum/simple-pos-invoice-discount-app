@@ -19,7 +19,8 @@ export type Sale = {
   taxAmount?: number;
   discountAmount?: number; 
   discountType?: "fixed" | "percentage"; 
-  discountValue?: number; 
+  discountValue?: number;
+  total?: number; // Total amount after applying discounts
 };
 
 export type BusinessSettings = {
@@ -117,47 +118,14 @@ export type DB = {
   settings: BusinessSettings;
 };
 
-export const LS_KEY = "simple-pos-db-v2";
-export const uid = (p = "id") => `${p}_${Math.random().toString(36).slice(2, 9)}`;
-export const today = () => new Date().toISOString().slice(0, 10);
 
-export function seed(): DB {
-  return {
-    partners: [{id:uid("p"), name:"Partner A"}, {id:uid("p"), name:"Partner B"}],
-    investTxns: [],
-    items: [],
-    sales: [],
-    settings: { 
-      currency: "Rs",
-      businessName: "Your Business",
-      businessAddress: "",
-      phone: "",
-      email: "",
-      website: "",
-      logoUrl: "",
-      invoiceNotes: "Thank you for your business!",
-      taxRate: 0,
-      taxLabel: "Tax",
-      taxNumber: "",
-      currencySymbol: "Rs",
-      currencyPosition: "before",
-      decimalPlaces: 2,
-      thousandsSeparator: ",",
-      decimalSeparator: ".",
-      dateFormat: "DD/MM/YYYY",
-      timeFormat: "12h",
-      lowStockThreshold: 10,
-      defaultPaymentTerms: "Payment due within 30 days",
-      footerText: "",
-      // Shipping settings
-      defaultShippingRate: 0,
-      freeShippingThreshold: 0,
-      shippingLabel: "Shipping",
-      // Return policy and footer
-      returnPolicy: "Returns accepted within 30 days with receipt.",
-      signatureText: "",
-      bankDetails: "",
-      upiId: ""
-    }
-  };
-}
+// Generate proper UUIDs for database compatibility
+export const uid = (p = "id") => {
+  // For partners, investment transactions, items, and sales that require UUID format in database
+  if (p === 'p' || p === 't' || p === 'i' || p === 's') {
+    return crypto.randomUUID();
+  }
+  // For other entities that can use the prefix format
+  return `${p}_${Math.random().toString(36).slice(2, 9)}`;
+};
+export const today = () => new Date().toISOString().slice(0, 10);

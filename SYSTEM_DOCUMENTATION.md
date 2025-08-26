@@ -38,107 +38,26 @@ The Simple POS Invoice Discount Application is a comprehensive point-of-sale sys
 ## Architecture
 
 ### System Architecture Diagram
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        CLIENT LAYER                            │
-├─────────────────────────────────────────────────────────────────┤
-│  React Frontend (TypeScript)                                   │
-│  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐              │
-│  │   App.tsx   │ │ Components  │ │   Hooks     │              │
-│  │             │ │             │ │             │              │
-│  │ - Main UI   │ │ - Modals    │ │ - Inventory │              │
-│  │ - Routing   │ │ - Forms     │ │ - Error     │              │
-│  │ - State     │ │ - Alerts    │ │ - Handler   │              │
-│  └─────────────┘ └─────────────┘ └─────────────┘              │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     SERVICE LAYER                              │
-├─────────────────────────────────────────────────────────────────┤
-│  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐              │
-│  │AuthContext  │ │DatabaseSvc  │ │   Utils     │              │
-│  │             │ │             │ │             │              │
-│  │ - Login     │ │ - CRUD Ops  │ │ - Migration │              │
-│  │ - Register  │ │ - Validation│ │ - Validation│              │
-│  │ - Session   │ │ - Backup    │ │ - Formatting│              │
-│  └─────────────┘ └─────────────┘ └─────────────┘              │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     DATA LAYER                                 │
-├─────────────────────────────────────────────────────────────────┤
-│  Supabase Backend                                               │
-│  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐              │
-│  │ PostgreSQL  │ │    Auth     │ │  Real-time  │              │
-│  │             │ │             │ │             │              │
-│  │ - Tables    │ │ - JWT       │ │ - Subscript │              │
-│  │ - RLS       │ │ - Sessions  │ │ - Updates   │              │
-│  │ - JSONB     │ │ - Policies  │ │ - Sync      │              │
-│  └─────────────┘ └─────────────┘ └─────────────┘              │
-└─────────────────────────────────────────────────────────────────┘
-```
 
-### Component Interaction Diagram
-```
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│    App.tsx  │◄──►│AuthContext  │◄──►│  Supabase   │
-│             │    │             │    │   Auth      │
-│ - Main UI   │    │ - User State│    │             │
-│ - Tab Nav   │    │ - Login/Out │    │ - JWT       │
-│ - State Mgmt│    │ - Session   │    │ - Sessions  │
-└─────────────┘    └─────────────┘    └─────────────┘
-       │                   │
-       ▼                   ▼
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│ Components  │◄──►│DatabaseSvc  │◄──►│  Supabase   │
-│             │    │             │    │  Database   │
-│ - Modals    │    │ - CRUD      │    │             │
-│ - Forms     │    │ - Validation│    │ - Tables    │
-│ - Alerts    │    │ - Migration │    │ - RLS       │
-└─────────────┘    └─────────────┘    └─────────────┘
-       │
-       ▼
-┌─────────────┐    ┌─────────────┐
-│   Hooks     │◄──►│   Utils     │
-│             │    │             │
-│ - Inventory │    │ - Validation│
-│ - Error     │    │ - Formatting│
-│ - Handler   │    │ - Migration │
-└─────────────┘    └─────────────┘
-```
 
 ## Technology Stack
 
 ### Frontend
-- **Framework**: React 18.2.0 with TypeScript
-- **Build Tool**: Vite 7.1.2
-- **Styling**: Tailwind CSS 3.4.3
-- **Icons**: Lucide React 0.460.0
-- **PDF Generation**: jsPDF 3.0.1
-- **Canvas Rendering**: html2canvas 1.4.1
+
 
 ### Backend
-- **BaaS**: Supabase
-- **Database**: PostgreSQL with JSONB support
-- **Authentication**: Supabase Auth (JWT-based)
-- **Real-time**: Supabase Realtime
+
 
 ### Development Tools
-- **Package Manager**: npm
-- **TypeScript**: 5.4.2
-- **PostCSS**: 8.4.35
-- **Autoprefixer**: 10.4.18
+
 
 ### Deployment
-- **Hosting**: GitHub Pages
-- **CI/CD**: GitHub Actions (via gh-pages)
+
 
 ## Database Design
 
 ### Schema Overview
-The application uses a hybrid approach with both normalized tables and JSONB storage for flexibility.
+
 
 ### Core Tables
 
@@ -365,171 +284,12 @@ export type DB = {
 };
 ```
 
-##### Authentication & User Management Types
-```typescript
-export type UserRole = 'admin' | 'manager' | 'cashier';
-export type UserStatus = 'active' | 'inactive' | 'suspended';
-export type PermissionType = 'read' | 'write' | 'delete';
-
-export interface UserProfile {
-  id: string;
-  email: string;
-  role: UserRole;
-  organization_id: string;
-  status: UserStatus;
-  last_login?: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface RolePermission {
-  id: string;
-  role: UserRole;
-  module: string;
-  permission_type: PermissionType;
-  created_at: string;
-}
-
-export interface UserSession {
-  id: string;
-  user_id: string;
-  session_token: string;
-  expires_at: string;
-  created_at: string;
-}
-
-export interface AuthUser {
-  id: string;
-  email: string;
-  role: UserRole;
-  organization_id: string;
-  status: UserStatus;
-}
-
-export interface ModulePermissions {
-  [module: string]: {
-    read: boolean;
-    write: boolean;
-    delete: boolean;
-  };
-}
-```
-
-### Row Level Security (RLS)
-All tables implement comprehensive RLS policies with role-based access control:
-
-```sql
--- Enable RLS on all tables
-ALTER TABLE complete_db ENABLE ROW LEVEL SECURITY;
-ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE user_sessions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE partners ENABLE ROW LEVEL SECURITY;
-ALTER TABLE items ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sales ENABLE ROW LEVEL SECURITY;
-
--- Policies for complete_db (organization-based isolation)
-CREATE POLICY "Users can view organization data" ON complete_db
-    FOR SELECT USING (
-        organization_id = (
-            SELECT organization_id FROM user_profiles 
-            WHERE id = auth.uid()
-        )
-    );
-
-CREATE POLICY "Users can insert organization data" ON complete_db
-    FOR INSERT WITH CHECK (
-        auth.uid() = user_id AND
-        organization_id = (
-            SELECT organization_id FROM user_profiles 
-            WHERE id = auth.uid()
-        )
-    );
-
-CREATE POLICY "Users can update organization data" ON complete_db
-    FOR UPDATE USING (
-        auth.uid() = user_id AND
-        organization_id = (
-            SELECT organization_id FROM user_profiles 
-            WHERE id = auth.uid()
-        )
-    );
-
--- Policies for user_profiles (admin and self-access)
-CREATE POLICY "Users can view own profile" ON user_profiles
-    FOR SELECT USING (auth.uid() = id);
-
-CREATE POLICY "Admins can view all profiles in organization" ON user_profiles
-    FOR SELECT USING (
-        EXISTS (
-            SELECT 1 FROM user_profiles up
-            WHERE up.id = auth.uid() 
-            AND up.role = 'admin'
-            AND up.organization_id = user_profiles.organization_id
-        )
-    );
-
-CREATE POLICY "Admins can manage users" ON user_profiles
-    FOR ALL USING (
-        EXISTS (
-            SELECT 1 FROM user_profiles up
-            WHERE up.id = auth.uid() 
-            AND up.role = 'admin'
-            AND up.organization_id = user_profiles.organization_id
-        )
-    );
-
--- Policies for role_permissions (admin access only)
-CREATE POLICY "Admins can view permissions" ON role_permissions
-    FOR SELECT USING (
-        EXISTS (
-            SELECT 1 FROM user_profiles up
-            WHERE up.id = auth.uid() AND up.role = 'admin'
-        )
-    );
-```
-
-## Component Architecture
-
-### Core Components
-
-#### 1. App.tsx
-**Purpose**: Main application component and state management
-**Responsibilities**:
-- Global state management for DB
-- Tab navigation
-- Modal state management
-- Error handling integration
-- Real-time inventory alerts
-
-**Key Features**:
-- Centralized state with `useState<DB>`
-- Tab-based navigation system
-- Modal orchestration
-- Integration with custom hooks
-
-#### 2. AuthGuard.tsx (Authentication Middleware)
-**Purpose**: Role-based authentication and authorization
-**Responsibilities**:
-- User authentication state management
-- Role-based access control
-- Route protection
-- Session management
-- Permission validation
-
-**Key Features**:
-- React Context for global auth state
-- Supabase Auth integration with role management
-- Automatic session restoration
-- Module-based permission checking
-- Organization-based user isolation
 
 #### 3. CentralizedDatabaseService.ts
 **Purpose**: Centralized database operations with role-based filtering
 **Responsibilities**:
 - CRUD operations with permission checks
-- Role-based data filtering
-- Organization-based data isolation
+- Role-based data filterin
 - Data validation and schema migration
 - User management operations
 
@@ -556,21 +316,7 @@ CREATE POLICY "Admins can view permissions" ON role_permissions
 
 ### UI Components
 
-#### Modal Components
-- **AddItemModal**: Item creation and editing
-- **AddSaleModal**: Sales transaction creation with advanced features
-- **AddPartnerModal**: Partner management
-- **AddInvestmentModal**: Investment transaction management
-- **StockAdjustmentModal**: Inventory adjustments
-- **BusinessSettings**: Comprehensive business configuration
 
-#### Utility Components
-- **InventoryAlert**: Real-time stock level notifications
-- **Notification**: Toast-style notifications
-- **ProtectedRoute**: Authentication-based route protection
-- **Modal**: Reusable modal wrapper
-
-### Custom Hooks
 
 #### useInventoryManager
 **Purpose**: Inventory operations and stock management
@@ -581,23 +327,7 @@ CREATE POLICY "Admins can view permissions" ON role_permissions
 - Stock adjustment tracking
 - Automated reorder suggestions
 
-#### useErrorHandler
-**Purpose**: Centralized error and notification management
-**Features**:
-- Error state management
-- Success/warning/info notifications
-- Auto-clearing notifications
-- Async operation handling
 
-### Utility Modules
-
-#### migrationManager.ts
-**Purpose**: Database schema migration system
-**Features**:
-- Version-based migrations
-- Automatic data transformation
-- Backup creation before migration
-- Rollback capabilities
 
 #### schemaValidator.ts
 **Purpose**: Data validation and integrity
@@ -626,38 +356,9 @@ The application implements a comprehensive role-based access control (RBAC) syst
 3. **Cashier**: Limited access to sales and invoice modules only
 
 ### Authentication Flow
-```
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│   User      │───►│AuthContext  │───►│  Supabase   │
-│             │    │             │    │   Auth      │
-│ - Login     │    │ - Validate  │    │             │
-│ - Register  │    │ - Store     │    │ - JWT       │
-│             │    │ - Session   │    │ - Validate  │
-└─────────────┘    └─────────────┘    └─────────────┘
-       │                   │                   │
-       ▼                   ▼                   ▼
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│ Protected   │◄───│ Session     │◄───│ Database    │
-│ Routes      │    │ Manager     │    │ Access      │
-│             │    │             │    │             │
-│ - Check     │    │ - Persist   │    │ - RLS       │
-│ - Redirect  │    │ - Refresh   │    │ - Policies  │
-└─────────────┘    └─────────────┘    └─────────────┘
-```
-
 ### Security Features
 
-#### 1. Row Level Security (RLS)
-- All database tables implement RLS with role-based policies
-- Organization-based data isolation with role filtering
-- Automatic user_id and role filtering
-- Prevents data leakage between organizations and unauthorized access
 
-#### 2. JWT Authentication
-- Secure token-based authentication with role claims
-- Automatic token refresh
-- Session persistence
-- Secure logout with token invalidation
 
 #### 3. Permission System
 - Granular read/write/delete permissions per module
@@ -665,11 +366,6 @@ The application implements a comprehensive role-based access control (RBAC) syst
 - Centralized permission management
 - Real-time permission checking
 
-#### 4. Data Validation
-- Client-side validation with role checks
-- Server-side validation via RLS
-- Schema validation
-- Type safety with TypeScript
 
 #### 5. Environment Security
 - Environment variables for sensitive data
@@ -691,34 +387,6 @@ The application implements a comprehensive role-based access control (RBAC) syst
 ## Data Flow
 
 ### Application Data Flow
-```
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│   User      │───►│    UI       │───►│   State     │
-│ Interaction │    │ Component   │    │ Management  │
-│             │    │             │    │             │
-│ - Click     │    │ - Form      │    │ - useState  │
-│ - Input     │    │ - Modal     │    │ - useEffect │
-│ - Submit    │    │ - Button    │    │ - Context   │
-└─────────────┘    └─────────────┘    └─────────────┘
-                          │                   │
-                          ▼                   ▼
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│ Validation  │◄───│ Business    │◄───│ Database    │
-│             │    │ Logic       │    │ Service     │
-│ - Client    │    │             │    │             │
-│ - Schema    │    │ - Rules     │    │ - CRUD      │
-│ - Type      │    │ - Calc      │    │ - Sync      │
-└─────────────┘    └─────────────┘    └─────────────┘
-       │                   │                   │
-       ▼                   ▼                   ▼
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│   Error     │◄───│  Success    │◄───│  Supabase   │
-│ Handling    │    │ Response    │    │  Database   │
-│             │    │             │    │             │
-│ - Display   │    │ - Update UI │    │ - Store     │
-│ - Log       │    │ - Notify    │    │ - Persist   │
-└─────────────┘    └─────────────┘    └─────────────┘
-```
 
 ### Sales Transaction Flow
 ```
@@ -767,99 +435,20 @@ The application implements a comprehensive role-based access control (RBAC) syst
 
 ## API Specifications
 
-### Supabase Client Configuration
-```typescript
-import { createClient } from '@supabase/supabase-js';
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
-
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
-```
 
 ### Database Operations
 
-#### Save Data
-```typescript
-async saveData(tableName: string, data: any): Promise<boolean> {
-  try {
-    const { error } = await supabase
-      .from(tableName)
-      .upsert({
-        user_id: this.userId,
-        data: data,
-        schema_version: CURRENT_SCHEMA_VERSION,
-        updated_at: new Date().toISOString()
-      });
-    
-    return !error;
-  } catch (error) {
-    console.error('Save error:', error);
-    return false;
-  }
-}
-```
 
-#### Load Data
-```typescript
-async loadData(tableName: string): Promise<any | null> {
-  try {
-    const { data, error } = await supabase
-      .from(tableName)
-      .select('data, schema_version')
-      .eq('user_id', this.userId)
-      .single();
-    
-    if (error || !data) return null;
-    
-    return MigrationManager.validateAndMigrate(data.data);
-  } catch (error) {
-    console.error('Load error:', error);
-    return null;
-  }
-}
-```
 
 ### Authentication API
 
-#### Login
-```typescript
-const login = async (email: string, password: string): Promise<User> => {
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password
-  });
-  
-  if (error) throw error;
-  if (!data.user) throw new Error('Login failed');
-  
-  return data.user;
-};
-```
-
-#### Register
-```typescript
-const register = async (email: string, password: string): Promise<User> => {
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password
-  });
-  
-  if (error) throw error;
-  if (!data.user) throw new Error('Registration failed');
-  
-  return data.user;
-};
-```
 
 ## Functional Requirements
 
 ### 1. User Management & Authentication
-- **FR-001**: Users must be able to register with email and password
 - **FR-002**: Users must be able to login with valid credentials
 - **FR-003**: Users must be able to logout securely
 - **FR-004**: User sessions must persist across browser sessions
-- **FR-005**: Users can only access their organization's data
 - **FR-006**: System must support three user roles: Admin, Manager, Cashier
 - **FR-007**: Admins can create, edit, and manage user accounts
 - **FR-008**: Admins can assign roles and manage permissions
@@ -912,69 +501,26 @@ const register = async (email: string, password: string): Promise<User> => {
 - **FR-043**: System validates data integrity on import/export
 
 ### 8. Security & Compliance
-- **FR-044**: System must implement Row Level Security (RLS) for all data access
-- **FR-045**: All user actions must be logged for audit purposes
-- **FR-046**: System must enforce organization-based data isolation
-- **FR-047**: Password policies must be enforced for user accounts
-- **FR-048**: Session management must include automatic timeout and renewal
+
 
 ## Implementation Guidelines
 
 ### Development Setup
 
 #### 1. Environment Configuration
-```bash
-# Clone repository
-git clone <repository-url>
-cd simple-pos-invoice-discount-app
 
-# Install dependencies
-npm install
 
-# Configure environment
-cp supabase-config-template.env .env
-# Edit .env with your Supabase credentials
-
-# Start development server
-npm run dev
-```
-
-#### 2. Supabase Setup
-1. Create new Supabase project
-2. Run `fresh-supabase-setup.sql` in SQL Editor to create:
-   - Database schema with role-based tables
-   - Custom types (user_role, user_status, permission_type)
-   - Row Level Security policies
-   - Default role permissions
-   - Admin account initialization
-3. Configure environment variables:
-   ```bash
-   VITE_SUPABASE_URL=your_supabase_url
-   VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-   ```
-4. Test authentication and database access
-5. Verify admin account creation (admin@example.com / admin123)
-6. Test role-based access controls
 
 ### Code Standards
 
 #### 1. TypeScript Guidelines
-- Use strict TypeScript configuration
-- Define interfaces for all data structures
-- Use type guards for runtime validation
-- Avoid `any` type usage
+
 
 #### 2. React Best Practices
-- Use functional components with hooks
-- Implement proper error boundaries
-- Use React.memo for performance optimization
-- Follow component composition patterns
+
 
 #### 3. State Management
-- Use local state for component-specific data
-- Use Context for global state (auth, theme)
-- Implement proper state updates with immutability
-- Use custom hooks for complex logic
+
 
 #### 4. Error Handling
 - Implement comprehensive error boundaries
@@ -1005,41 +551,24 @@ npm run dev
 ### Performance Optimization
 
 #### 1. Frontend Optimization
-- Implement code splitting
-- Use React.lazy for component loading
-- Optimize bundle size
-- Implement proper caching strategies
+
 
 #### 2. Database Optimization
-- Use proper indexing
-- Implement efficient queries
-- Use JSONB for flexible data storage
-- Implement connection pooling
 
 #### 3. User Experience
 - Implement loading states
 - Use optimistic updates
 - Provide real-time feedback
-- Implement offline capabilities
 
 ## Deployment
 
 ### Production Deployment
 
 #### 1. Build Process
-```bash
-# Build for production
-npm run build
 
-# Deploy to GitHub Pages
-npm run deploy
-```
 
 #### 2. Environment Configuration
-- Set production environment variables
-- Configure Supabase for production
-- Set up custom domain (optional)
-- Configure SSL certificates
+
 
 #### 3. Monitoring Setup
 - Configure error tracking
@@ -1050,29 +579,7 @@ npm run deploy
 ### CI/CD Pipeline
 
 #### GitHub Actions Workflow
-```yaml
-name: Deploy to GitHub Pages
 
-on:
-  push:
-    branches: [ main ]
-
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v2
-    - name: Setup Node.js
-      uses: actions/setup-node@v2
-      with:
-        node-version: '18'
-    - name: Install dependencies
-      run: npm install
-    - name: Build
-      run: npm run build
-    - name: Deploy
-      run: npm run deploy
-```
 
 ## Maintenance & Monitoring
 

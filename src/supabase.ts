@@ -5,6 +5,10 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
 const supabaseServiceRoleKey = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY as string
 
+console.log('Supabase URL defined:', !!supabaseUrl);
+console.log('Supabase Anon Key defined:', !!supabaseAnonKey);
+console.log('Supabase Service Role Key defined:', !!supabaseServiceRoleKey);
+
 if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Missing Supabase environment variables. Please check your .env file.')
 }
@@ -24,6 +28,7 @@ export const supabase: SupabaseClient =
     console.debug('[supabase] Creating main client (anon)')
     return createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
+        autoRefreshToken: false,
         // Use an app-specific key so any other Supabase client on the page won't collide
         storageKey: 'sb-simple-pos-main',
       },

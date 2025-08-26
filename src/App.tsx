@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Upload, Settings, Receipt, Users, Wallet, Package, Printer, Plus, Trash2, Search, FileDown, LogOut, AlertTriangle, Eye, ChevronDown, ChevronRight, Filter, Calendar, User, FileText, MoreHorizontal } from "lucide-react";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { useAuth } from "./middleware/AuthGuard";
 import { CentralizedDatabaseService } from "./services/CentralizedDatabaseService";
-import { DB, Partner, InvestTxn, Item, Sale, LS_KEY, uid, today, seed, GroupedSales, InvoiceReport, ReportItem } from "./types";
+
+import { DB, Partner, InvestTxn, Item, Sale, uid, today, GroupedSales, InvoiceReport, ReportItem } from "./types";
 import { useInventoryManager } from "./hooks/useInventoryManager";
 import { useErrorHandler } from "./hooks/useErrorHandler";
 import InventoryAlert from "./components/InventoryAlert";
@@ -15,16 +16,25 @@ import Notification from "./components/Notification";
 import BusinessSettings from "./components/BusinessSettings";
 import AddInvestmentModal from "./components/AddInvestmentModal";
 import UserManagement from "./components/UserManagement";
-import Login from "./Login";
+import AuthScreen from "./AuthScreen";
 
 export default function App() {
   const { user, userProfile, dbService, loading, signOut, canAccessModule, isAdmin, isCashier } = useAuth();
   const [isLoading, setIsLoading] = useState(true);
-  const [db, setDb] = useState<DB>(() => seed());
+  const [db, setDb] = useState<DB>(() => ({
+    partners: [],
+    investTxns: [],
+    items: [],
+    sales: [],
+    settings: { currency: 'Rs', businessName: 'Your Business' }
+  }));
 
   const [tab, setTab] = useState<"summary"|"partners"|"invest"|"items"|"sales"|"invoice"|"settings"|"users">("summary");
   const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
   const selectedSale = useMemo(() => (db.sales.length ? db.sales.find(s => s.id === selectedSaleId) || db.sales[0] : null), [db.sales, selectedSaleId]);
+
+  // Prevent autosave during initial load and realtime syncs
+  const isSyncingRef = useRef(false);
 
   // Modal states
   const [showAddItemModal, setShowAddItemModal] = useState(false);
@@ -114,30 +124,15 @@ export default function App() {
           const validation = dbService.validateData(cleanData);
           
           if (validation.isValid) {
-            // Create backup before import
-            const backupData = { ...db, _schemaVersion: 3 };
+            // Save imported data directly to Supabase
             try {
-              const MigrationManager = await import('./utils/migrationManager').then(m => m.MigrationManager);
-              MigrationManager.createBackup(backupData, user.id);
-            } catch (backupError) {
-              const errorMessage = backupError instanceof Error ? backupError.message : String(backupError);
-              console.warn('Failed to create backup before import:', errorMessage);
+              await dbService.saveData(cleanData);
+              showSuccess('Data imported and saved successfully!');
+            } catch (saveError) {
+              const errorMessage = saveError instanceof Error ? saveError.message : String(saveError);
+              console.error('Failed to save imported data:', errorMessage);
+              showError('Failed to save imported data to database');
             }
-            
-            setDb(cleanData);
-             
-             // Save imported data to database
-             setTimeout(async () => {
-               try {
-                 await dbService.saveData(cleanData);
-               } catch (saveError) {
-                 const errorMessage = saveError instanceof Error ? saveError.message : String(saveError);
-                 console.error('Failed to save imported data:', errorMessage);
-                 showError('Data imported but failed to save to database');
-               }
-             }, 100);
-            
-            showSuccess('Data imported successfully!');
           } else {
             showError(`Invalid data format: ${validation.errors.join(', ')}`);
           }
@@ -252,60 +247,99 @@ export default function App() {
     }
   };
 
-  // Load data from centralized database when user logs in
+
+
+  // Load data from Supabase when user logs in
   useEffect(() => {
     if (!loading) {
       if (user && dbService) {
-        // Load complete DB with schema validation and migration
         dbService.loadData().then((loadedData) => {
           if (loadedData) {
             // Apply role-based filtering for cashiers
-            let dataToLoad = isCashier() ? dbService.getFilteredData(loadedData) : loadedData;
-            
-            // Validate the loaded data
-            let validation = dbService.validateData(dataToLoad);
-            
-            // If validation fails, try to repair the data
-            if (!validation.isValid) {
-              console.log('Database data validation failed, attempting to repair:', validation.errors);
-              dataToLoad = repairDataIntegrity(loadedData);
-              validation = dbService.validateData(dataToLoad);
-            }
-            
-            if (validation.isValid) {
-              setDb(dataToLoad);
-              console.log('Data loaded and validated successfully');
-            } else {
-              console.error('Data repair failed:', validation.errors);
-              // Use seed data if validation fails
-              setDb(seed());
-              showError('Data validation failed, using default data');
-            }
+            const dataToLoad = isCashier() ? dbService.getFilteredData(loadedData) : loadedData;
+            isSyncingRef.current = true;
+            setDb(dataToLoad);
+            setTimeout(() => { isSyncingRef.current = false; }, 0);
+            console.log('Data loaded successfully from Supabase');
           } else {
-            // No data found, use seed data
-            console.log('No data found, using seed data');
-            setDb(seed());
+            console.log('No data found, using empty state');
+            isSyncingRef.current = true;
+            setDb({
+              partners: [],
+              investTxns: [],
+              items: [],
+              sales: [],
+              settings: { currency: 'Rs', businessName: 'Your Business' }
+            });
+            setTimeout(() => { isSyncingRef.current = false; }, 0);
           }
           setIsLoading(false);
         }).catch((error) => {
           const errorMessage = error instanceof Error ? error.message : String(error);
           console.error('Error loading data:', errorMessage);
-          setDb(seed());
-          showError('Error loading data, using default data');
+          showError('Error loading data from database');
+          isSyncingRef.current = true;
+          setDb({
+            partners: [],
+            investTxns: [],
+            items: [],
+            sales: [],
+            settings: { currency: 'Rs', businessName: 'Your Business' }
+          });
+          setTimeout(() => { isSyncingRef.current = false; }, 0);
           setIsLoading(false);
         });
       } else if (!user) {
-        // Not logged in, use seed data
-        setDb(seed());
+        // Not logged in, use empty state
+        setDb({
+          partners: [],
+          investTxns: [],
+          items: [],
+          sales: [],
+          settings: { currency: 'Rs', businessName: 'Your Business' }
+        });
         setIsLoading(false);
       } else {
-        // User exists but dbService not ready yet — proceed with seed temporarily to avoid blocking
-        setDb(seed());
         setIsLoading(false);
-        showWarning('Connecting to database. Showing local data temporarily.');
       }
     }
   }, [user, dbService, loading, isCashier]);
+
+  // Real-time subscriptions for database tables
+  useEffect(() => {
+    if (!user || !dbService || loading || isLoading) return;
+
+    const supabase = dbService.supabase;
+    if (!supabase) return;
+
+    const tables = ['partners', 'invest_txns', 'items', 'sales', 'business_settings'];
+    const subscriptions = tables.map(table =>
+      supabase
+        .channel(`realtime:${table}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table,
+          filter: `user_id=eq.${user.id}`
+        }, async () => {
+          try {
+            const freshData = await dbService.loadData();
+            if (freshData) {
+              isSyncingRef.current = true;
+              setDb(isCashier() ? dbService.getFilteredData(freshData) : freshData);
+              setTimeout(() => { isSyncingRef.current = false; }, 0);
+            }
+          } catch (error) {
+            console.error(`Error refreshing data for ${table}:`, error);
+          }
+        })
+        .subscribe()
+    );
+
+    return () => {
+      subscriptions.forEach(sub => sub.unsubscribe());
+    };
+  }, [user, dbService, loading, isLoading, isCashier]);
 
   // Set default tab for cashiers after authentication
   useEffect(() => {
@@ -314,64 +348,21 @@ export default function App() {
     }
   }, [loading, user, isCashier]);
 
-  // Data repair function to fix referential integrity issues
-  const repairDataIntegrity = (data: DB): DB => {
-    const repairedData = { ...data };
-    const itemSkus = new Set(data.items.map(i => i.sku));
-    
-    // Find sales that reference non-existent items
-    const orphanedSales = data.sales.filter(sale => !itemSkus.has(sale.sku));
-    
-    if (orphanedSales.length > 0) {
-      console.warn(`Found ${orphanedSales.length} orphaned sales referencing non-existent items`);
-      
-      // Remove orphaned sales that reference non-existent items
-      // We only show items from database, so we don't add missing items from seed data
-      const validSales = repairedData.sales.filter(sale => itemSkus.has(sale.sku));
-      const removedSalesCount = repairedData.sales.length - validSales.length;
-      
-      if (removedSalesCount > 0) {
-        repairedData.sales = validSales;
-        showWarning(`Removed ${removedSalesCount} orphaned sales that reference non-existent items`);
-      }
-    }
-    
-    return repairedData;
-  };
+
 
   // Save data to Supabase when it changes
   useEffect(() => {
+    if (isSyncingRef.current) return; // skip autosave during initial load and realtime syncs
     if (!isLoading && !loading) {
       if (user && dbService) {
         const saveAllData = async () => {
           try {
-            // First try to validate the data
-            let dataToSave = db;
-            let validation = dbService.validateData(dataToSave);
-            
-            // If validation fails, try to repair the data
-            if (!validation.isValid) {
-              console.log('Data validation failed, attempting to repair:', validation.errors);
-              dataToSave = repairDataIntegrity(db);
-              validation = dbService.validateData(dataToSave);
-              
-              // Update the state with repaired data if repair was successful
-              if (validation.isValid && dataToSave !== db) {
-                setDb(dataToSave);
-              }
-            }
-            
-            if (validation.isValid) {
-              await dbService.saveData(dataToSave);
-              console.log('Data saved successfully with validation');
-            } else {
-              console.error('Data validation failed even after repair:', validation.errors);
-              showError('Data validation failed, changes not saved');
-            }
+            await dbService.saveData(db);
+            console.log('Data saved successfully to Supabase');
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             console.error('Error saving data:', errorMessage);
-            showError('Error saving data');
+            showError('Error saving data to database');
           }
         };
         saveAllData();
@@ -396,7 +387,10 @@ export default function App() {
   const groupedSales = useMemo(() => {
     const groups = new Map<string, typeof salesEnriched>();
     salesEnriched.forEach(sale => {
-      const key = sale.invoice;
+      // Extract the base invoice number without the item suffix
+      const baseInvoice = sale.invoice.split('-').slice(0, -1).join('-');
+      // Use the base invoice as the key if it has a suffix, otherwise use the full invoice
+      const key = sale.invoice.includes('-') && /.*-\d+$/.test(sale.invoice) ? baseInvoice : sale.invoice;
       if (!groups.has(key)) {
         groups.set(key, []);
       }
@@ -496,8 +490,24 @@ export default function App() {
     );
   }
 
-  if (!user || !userProfile) {
-    return <Login onLogin={() => {}} />;
+  // If not authenticated, show login screen
+  if (!user) {
+    console.log('User not authenticated, showing AuthScreen');
+    return <AuthScreen onAuthenticated={() => console.log('Authentication successful')} />;
+  }
+
+  // If user profile is not loaded yet
+  if (!userProfile) {
+    console.log('User authenticated but profile not loaded yet');
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <div className="text-xl font-semibold text-gray-700">Loading profile...</div>
+          <div className="text-sm text-gray-500 mt-2">Please wait while we load your profile</div>
+        </div>
+      </div>
+    );
   }
 
   if (userProfile.status !== 'active') {
@@ -1982,8 +1992,11 @@ export default function App() {
           onClose={() => setShowAddSaleModal(false)}
           onAdd={async (saleData) => {
             try {
-              // Generate a unique invoice number
-              const invoiceNumber = `INV-${Date.now()}`;
+              // Generate a unique invoice number using a timestamp and UUID to ensure uniqueness
+              // This uses the uid function from types.ts with 's' parameter to generate a proper UUID
+              const uuid = uid('s'); // 's' parameter generates a proper UUID for sales
+              const timestamp = Date.now();
+              const invoiceNumber = `INV-${timestamp}-${uuid}`;
               const saleDate = new Date().toISOString().split('T')[0];
               
               // Create sale records for each line item
@@ -2013,6 +2026,9 @@ export default function App() {
                     ? (lineSubtotal * line.discountValue) / 100
                     : line.discountValue;
                   
+                  // Calculate the total for this line item (unitPrice * qty - discountAmount)
+                  const lineTotal = line.qty * line.unitPrice - lineDiscountAmount;
+                  
                   const saleRecord = {
                     id: uid("s"),
                     invoice: invoiceNumber,
@@ -2023,9 +2039,10 @@ export default function App() {
                     discountType: line.discountType,
                     discountValue: line.discountValue,
                     discountAmount: lineDiscountAmount,
+                    total: lineTotal, // Set the total field for each sale record
                     customerName: saleData.customerName,
                     customerPhone: saleData.customerPhone || '',
-                    customerEmail: saleData.customerEmail || '',
+                    customerEmail: saleData.customerEmail && saleData.customerEmail.trim() ? saleData.customerEmail.trim() : null,
                     customerAddress: saleData.customerAddress || '',
                     shippingAmount: saleData.shippingAmount || 0,
                     status: 'Paid'

@@ -269,6 +269,14 @@ const AddSaleModal: React.FC<AddSaleModalProps> = ({ isOpen, onClose, onAdd, ite
       newErrors.customerName = 'Customer name is required';
     }
 
+    // Validate email format if provided
+    if (customerEmail && customerEmail.trim()) {
+      const emailRegex = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+      if (!emailRegex.test(customerEmail.trim())) {
+        newErrors.customerEmail = 'Please enter a valid email address';
+      }
+    }
+
     if (lines.length === 0) {
       newErrors['lines'] = 'At least one item is required';
     }
@@ -528,10 +536,13 @@ const AddSaleModal: React.FC<AddSaleModalProps> = ({ isOpen, onClose, onAdd, ite
                         }}
                         onKeyDown={handleSuggestionKeyDown}
                         onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+                        className={`w-full px-3 py-2 border ${errors.customerEmail ? 'border-red-500' : 'border-gray-300'} rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm`}
                         placeholder="john@example.com"
                         autoComplete="off"
                       />
+                      {errors.customerEmail && (
+                        <div className="text-red-600 text-sm mt-1">{errors.customerEmail}</div>
+                      )}
                       {showSuggestions && customerSuggestions.length > 0 && (
                         <div className="absolute z-10 w-full mt-1 bg-white border border-gray-300 rounded-md shadow-lg max-h-48 overflow-y-auto">
                           {customerSuggestions.map((customer, index) => (

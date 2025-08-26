@@ -1,8 +1,8 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, ReactNode, useRef, useCallback } from 'react';
 import { supabase } from '../supabase';
 import { CentralizedDatabaseService, UserProfile } from '../services/CentralizedDatabaseService';
 import { User } from '@supabase/supabase-js';
-import Login from '../Login';
+import AuthScreen from '../AuthScreen';
 
 interface AuthContextType {
   user: User | null;
@@ -10,6 +10,7 @@ interface AuthContextType {
   dbService: CentralizedDatabaseService | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  signup: (email: string, password: string, fullName: string) => Promise<User>;
   signOut: () => Promise<void>;
   hasPermission: (permission: string) => boolean;
   isAdmin: () => boolean;
@@ -39,139 +40,149 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const isHandlingSessionRef = useRef(false);
   const lastHandledUserIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    // Single source of truth for session changes, including the initial session
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      console.log('Auth state changed:', event, session?.user?.id);
-
-      // Handle the initial session explicitly to avoid racing with a manual getSession()
-      if (event === 'INITIAL_SESSION') {
-        if (session?.user) {
-          if (lastHandledUserIdRef.current === session.user.id || isHandlingSessionRef.current) {
-            console.log('AuthGuard: initial session already handled or in progress');
-            setLoading(false);
-            return;
-          }
-          await handleUserSession(session.user);
-        } else {
-          // No session at start
-          setUser(null);
-          setUserProfile(null);
-          setDbService(null);
-          setLoading(false);
-        }
-        return;
-      }
-
-      if (event === 'SIGNED_IN' && session?.user) {
-        if (lastHandledUserIdRef.current === session.user.id) {
-          console.log('AuthGuard: duplicate SIGNED_IN for same user, ignoring');
-          return;
-        }
-        if (isHandlingSessionRef.current) {
-          console.log('AuthGuard: handleUserSession already running, skipping');
-          return;
-        }
-        await handleUserSession(session.user);
-      } else if (event === 'SIGNED_OUT') {
-        setUser(null);
-        setUserProfile(null);
-        setDbService(null);
-        setLoading(false);
-      }
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, []);
-
-  const handleUserSession = async (authUser: User) => {
-    if (isHandlingSessionRef.current) {
-      console.log('AuthGuard: handleUserSession re-entry prevented');
-      return;
-    }
-    isHandlingSessionRef.current = true;
-    setLoading(true);
-    try {
-      setUser(authUser);
-
-      // Initialize database service
-      const service = new CentralizedDatabaseService(authUser.id);
-      
-      // Get user profile, create if it doesn't exist
-      let profile = await service.getUserProfile();
-      if (!profile) {
-        console.log('User profile not found, creating one...');
-        profile = await service.createUserProfileIfNotExists(authUser);
-        if (!profile) {
-          console.error('Failed to create user profile');
-          return;
-        }
-      }
-
-      // Set minimal state BEFORE heavy initialization to avoid blocking the UI
-      setUserProfile(profile);
-      setDbService(service);
-
-      // If user is suspended, sign out and stop here
-      if (profile.status === 'suspended') {
-        console.warn('User account is suspended');
-        await signOut();
-        return;
-      }
-
-      console.log('Starting background initialization for user:', authUser.id);
-
-      // Kick off initialization in the background (non-blocking)
-      Promise.resolve()
-        .then(async () => {
-          const initialized = await service.initialize();
-          if (!initialized) {
-            console.error('Failed to initialize database service - continuing with limited functionality');
-            return;
-          }
-
-          // Update last login after successful init
-          await service.updateLastLogin();
-
-          console.log('User session initialized:', {
-            userId: authUser.id,
-            email: authUser.email,
-            role: profile.role,
-            status: profile.status
-          });
-        })
-        .catch((error) => {
-          console.error('Background initialization error:', error);
-        });
-    } catch (error) {
-      console.error('Error handling user session:', error);
-    } finally {
-      // Ensure loading is cleared in all cases to prevent stuck spinners
-      lastHandledUserIdRef.current = authUser.id;
-      isHandlingSessionRef.current = false;
-      setLoading(false);
-    }
-  };
-
-  const login = async (email: string, password: string): Promise<User> => {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    if (!data.user) throw new Error('Login failed - no user returned');
-    return data.user;
-  };
-
-  const signOut = async () => {
-    try {
+  const signOut = useCallback(async () => {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) {
       const { error } = await supabase.auth.signOut();
       if (error) {
         console.error('Error signing out:', error);
       }
-    } catch (error) {
-      console.error('Error in signOut:', error);
+    } else {
+      console.log('No active session to sign out');
     }
+  } catch (error) {
+    console.error('Error in signOut:', error);
+  }
+}, []);
+
+useEffect(() => {
+  const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+    console.log('Auth state changed:', event, session?.user?.id);
+    console.log('Current loading state:', loading);
+    console.log('Is handling session:', isHandlingSessionRef.current);
+
+    if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
+      setUser(session?.user ?? null);
+    } else if (event === 'SIGNED_OUT') {
+      setUser(null);
+    }
+  });
+
+  return () => {
+    subscription.unsubscribe();
   };
+}, []);
+
+useEffect(() => {
+  if (!user) {
+    setUserProfile(null);
+    setDbService(null);
+    setLoading(false);
+    lastHandledUserIdRef.current = null;
+    return;
+  }
+
+  if (lastHandledUserIdRef.current === user.id || isHandlingSessionRef.current) {
+    console.log('Duplicate initialization prevented for user:', user.id);
+    return;
+  }
+
+  lastHandledUserIdRef.current = user.id;
+  isHandlingSessionRef.current = true;
+ 
+  const initUser = async () => {
+     setLoading(true);
+     try {
+       console.log('Creating CentralizedDatabaseService instance');
+       const service = new CentralizedDatabaseService();
+       console.log('DB service instance created');
+ 
+       console.log('Calling getUserProfile');
+       let profile = await service.getUserProfile();
+       console.log('getUserProfile returned, has profile:', !!profile);
+ 
+       if (!profile) {
+         console.log('User profile not found, creating one...');
+         console.log('Calling createUserProfileIfNotExists');
+         profile = await service.createUserProfileIfNotExists(user);
+         console.log('createUserProfileIfNotExists returned, has profile:', !!profile);
+         if (!profile) {
+           throw new Error('Failed to create user profile');
+         }
+       }
+
+       // Set these values as soon as we have them to prevent blank screen
+       setUserProfile(profile);
+       setDbService(service);
+       console.log('Profile and DB service set');
+
+       if (profile.status === 'suspended') {
+         console.log('User suspended, signing out');
+         console.warn('User account is suspended');
+         await signOut();
+         return;
+       }
+
+       console.log('Starting initialization');
+       const initialized = await service.initialize();
+       console.log('Initialization result:', initialized);
+       if (!initialized) {
+         console.error('Failed to initialize database service');
+         throw new Error('Initialization failed');
+       }
+
+       await service.updateLastLogin();
+       console.log('Last login updated');
+
+       console.log('User session initialized:', {
+         userId: user.id,
+         email: user.email,
+         role: profile.role,
+         status: profile.status
+       });
+     } catch (error) {
+       console.error('Error initializing user session:', error);
+       // Reset loading state even if there's an error
+       setLoading(false);
+       // Attempt to sign out if there was a critical error
+       try {
+         await signOut();
+       } catch (signOutError) {
+         console.error('Error during sign out after initialization failure:', signOutError);
+       }
+       return;
+     } finally {
+       isHandlingSessionRef.current = false;
+       setLoading(false);
+       console.log('User initialization completed, loading set to false');
+     }
+   };
+
+  initUser();
+}, [user, signOut]);
+ 
+   const login = async (email: string, password: string): Promise<User> => {
+     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+     if (error) throw error;
+     if (!data.user) throw new Error('Login failed - no user returned');
+     return data.user;
+   };
+
+   const signup = async (email: string, password: string, fullName: string): Promise<User> => {
+     const { data, error } = await supabase.auth.signUp({ 
+       email, 
+       password,
+       options: {
+         data: {
+           full_name: fullName
+         }
+       }
+     });
+     if (error) throw error;
+     if (!data.user) throw new Error('Signup failed - no user returned');
+     return data.user;
+   };
 
   const hasPermission = (permission: string): boolean => {
     return dbService?.hasPermission(permission) || false;
@@ -226,6 +237,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     dbService,
     loading,
     login,
+    signup,
     signOut,
     hasPermission,
     isAdmin,
@@ -267,7 +279,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   if (!user || !userProfile) {
-    return <Login onLogin={() => {}} />;
+    return <AuthScreen onAuthenticated={() => {}} />;
   }
 
   if (userProfile.status !== 'active') {
